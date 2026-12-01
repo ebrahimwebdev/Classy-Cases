@@ -35,7 +35,16 @@ export function formatFirebaseAuthError(error: unknown): string {
 
   if (rawCode === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
     const host = typeof window !== 'undefined' ? window.location.hostname : '';
-    return `Google Sign-In is not enabled for "${host}". Please use Email & Password below to sign in or create your account.`;
+    return `Google Sign-In is not enabled for "${host}". Please use Email & Password or reconnect Firebase for this domain.`;
+  }
+
+  if (
+    rawCode === 'auth/invalid-api-key' ||
+    rawCode.includes('api-key-not-valid') ||
+    msg.includes('api-key-not-valid') ||
+    msg.includes('API_KEY_INVALID')
+  ) {
+    return 'Firebase project API key is disconnected or invalid. Local & server saving still works, and Firebase Cloud can be reconnected to your active project.';
   }
 
   switch (rawCode) {
@@ -53,14 +62,23 @@ export function formatFirebaseAuthError(error: unknown): string {
       return 'Too many sign-in attempts. Please wait a moment before trying again.';
     case 'auth/popup-closed-by-user':
       return 'Sign-in window was closed before completing authentication.';
+    case 'auth/cancelled-popup-request':
+      return 'Sign-in pop-up was cancelled. Please try once more.';
     case 'auth/popup-blocked':
-      return 'Pop-up was blocked by your browser. Please allow pop-ups or sign in with email.';
+      return 'Pop-up was blocked by your browser. Please allow pop-ups and try again.';
+    case 'auth/internal-error':
+      return 'Firebase authentication is unavailable in this preview frame or the project API is disconnected.';
     case 'auth/network-request-failed':
       return 'Network error occurred. Please check your connection and try again.';
     case 'auth/operation-not-allowed':
-      return 'Google Sign-In is disabled on this preview domain. Please sign in with Email & Password below.';
-    default:
-      return msg.replace(/^Firebase:\s*/i, '').replace(/\s*\(auth\/[^)]+\)\.?$/i, '') || 'Authentication failed.';
+      return 'Google Sign-In is disabled for this Firebase project.';
+    default: {
+      const cleaned = msg.replace(/^Firebase:\s*/i, '').replace(/\s*\(auth\/[^)]+\)\.?$/i, '').trim();
+      if (cleaned && cleaned.toLowerCase() !== 'error') {
+        return rawCode ? `${cleaned} (${rawCode})` : cleaned;
+      }
+      return rawCode ? `Authentication error (${rawCode}).` : 'Authentication failed.';
+    }
   }
 }
 

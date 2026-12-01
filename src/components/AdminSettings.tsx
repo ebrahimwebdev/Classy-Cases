@@ -43,7 +43,6 @@ import {
 } from 'lucide-react';
 import type { Category, Product, StoreSettings } from '../types';
 import { applyDocumentFavicon } from '../utils/branding';
-import { saveStoredAdminSettings } from '../services/settingsStorage';
 import { AdminHeroVideoSettings } from './AdminHeroVideoSettings';
 import {
   AdminSettingsPanels,
@@ -109,7 +108,6 @@ export function AdminSettings({
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [searchTerm, setSearchTerm] = useState('');
   const [form, setForm] = useState<StoreSettings>(settings);
-  const lastSettingsJsonRef = useRef<string>('');
   const [saving, setSaving] = useState(false);
   const [savedBanner, setSavedBanner] = useState('');
   const [errorBanner, setErrorBanner] = useState('');
@@ -126,54 +124,6 @@ export function AdminSettings({
     setActiveTab(initialTab);
   }, [initialTab]);
 
-  React.useEffect(() => {
-    const incomingJson = JSON.stringify(settings);
-    if (!lastSettingsJsonRef.current) {
-      lastSettingsJsonRef.current = incomingJson;
-      return;
-    }
-    if (incomingJson !== lastSettingsJsonRef.current) {
-      lastSettingsJsonRef.current = incomingJson;
-      setForm(settings);
-    }
-  }, [settings]);
-
-  async function compressBrandImageDataUrl(rawDataUrl: string, mimeType: string, maxDim: number): Promise<string> {
-    if (rawDataUrl.length <= 215000 && (mimeType.includes('icon') || mimeType.startsWith('image/'))) {
-      return rawDataUrl;
-    }
-    return new Promise<string>((resolve) => {
-      const img = new Image();
-      img.onload = () => {
-        const attempts: Array<[number, 'image/webp' | 'image/jpeg' | 'image/png', number]> = [
-          [maxDim, 'image/webp', 0.85],
-          [maxDim, 'image/png', 1],
-          [Math.round(maxDim * 0.75), 'image/webp', 0.78],
-          [Math.round(maxDim * 0.6), 'image/jpeg', 0.78],
-        ];
-        for (const [dim, mime, quality] of attempts) {
-          const scale = Math.min(1, dim / Math.max(img.width || dim, img.height || dim));
-          const width = Math.max(1, Math.round((img.width || dim) * scale));
-          const height = Math.max(1, Math.round((img.height || dim) * scale));
-          const canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) continue;
-          ctx.drawImage(img, 0, 0, width, height);
-          const candidate = canvas.toDataURL(mime, quality);
-          if (candidate.length <= 215000) {
-            resolve(candidate);
-            return;
-          }
-        }
-        resolve(rawDataUrl);
-      };
-      img.onerror = () => resolve(rawDataUrl);
-      img.src = rawDataUrl;
-    });
-  }
-
   async function persistSettings(nextForm: StoreSettings, successMessage = 'Settings saved and synced to live storefront.') {
     setSaving(true);
     setSavedBanner('');
@@ -181,25 +131,20 @@ export function AdminSettings({
     try {
       const res = await fetch('/api/admin/settings', {
         method: 'PUT',
-        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
           Authorization: `Bearer ${adminToken}`,
         },
         body: JSON.stringify(nextForm),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await res.json();
       if (!res.ok) {
-        setErrorBanner(data.error || `Failed to save settings (HTTP ${res.status})`);
+        setErrorBanner(data.error || 'Failed to save settings');
         return;
       }
-      const savedSettings: StoreSettings = data.settings || nextForm;
-      lastSettingsJsonRef.current = JSON.stringify(savedSettings);
-      saveStoredAdminSettings(savedSettings, { markLocalChanges: true });
-      onSettingsUpdated(savedSettings);
-      setForm(savedSettings);
-      applyDocumentFavicon(savedSettings.faviconUrl, savedSettings.storeName);
+      onSettingsUpdated(data.settings);
+      setForm(data.settings);
+      applyDocumentFavicon(data.settings.faviconUrl, data.settings.storeName);
       setSavedBanner(successMessage);
       setTimeout(() => setSavedBanner(''), 3200);
     } catch {
@@ -237,19 +182,37 @@ export function AdminSettings({
         reader.readAsDataURL(file);
       });
 
-      const finalDataUrl = await compressBrandImageDataUrl(
-        rawDataUrl,
-        file.type.toLowerCase(),
-        field === 'faviconUrl' ? 192 : 520
-      );
+      let finalDataUrl = rawDataUrl;
+      const smallDirectTypes = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif', 'image/x-icon', 'image/vnd.microsoft.icon']);
+      if (file.size > 350 * 1024 || (!smallDirectTypes.has(file.type.toLowerCase()) && !isIco)) {
+        finalDataUrl = await new Promise<string>((resolve) => {
+          const img = new Image();
+          img.onload = () => {
+            const maxDim = field === 'faviconUrl' ? 256 : 640;
+            const scale = Math.min(1, maxDim / Math.max(img.width || maxDim, img.height || maxDim));
+            const width = Math.max(1, Math.round((img.width || maxDim) * scale));
+            const height = Math.max(1, Math.round((img.height || maxDim) * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve(rawDataUrl);
+              return;
+            }
+            ctx.drawImage(img, 0, 0, width, height);
+            const compressed = canvas.toDataURL('image/png');
+            resolve(compressed.length < rawDataUrl.length || !smallDirectTypes.has(file.type.toLowerCase()) ? compressed : rawDataUrl);
+          };
+          img.onerror = () => resolve(rawDataUrl);
+          img.src = rawDataUrl;
+        });
+      }
 
-      let latestForm: StoreSettings = { ...form, [field]: finalDataUrl };
-      setForm((prev) => {
-        latestForm = { ...prev, [field]: finalDataUrl };
-        return latestForm;
-      });
-      await persistSettings(
-        latestForm,
+      const nextForm: StoreSettings = { ...form, [field]: finalDataUrl };
+      setForm(nextForm);
+      void persistSettings(
+        nextForm,
         field === 'logoUrl' ? 'Site logo updated and synced.' : 'Favicon updated and synced.'
       );
     } catch {
@@ -258,13 +221,10 @@ export function AdminSettings({
   }
 
   function handleResetBrandAsset(field: 'logoUrl' | 'faviconUrl') {
-    let latestForm: StoreSettings = { ...form, [field]: '' };
-    setForm((prev) => {
-      latestForm = { ...prev, [field]: '' };
-      return latestForm;
-    });
+    const nextForm: StoreSettings = { ...form, [field]: '' };
+    setForm(nextForm);
     void persistSettings(
-      latestForm,
+      nextForm,
       field === 'logoUrl' ? 'Site logo reset to store wordmark.' : 'Favicon reset to store initials.'
     );
   }
@@ -296,9 +256,34 @@ export function AdminSettings({
         reader.readAsDataURL(file);
       });
 
-      const finalDataUrl = await compressBrandImageDataUrl(rawDataUrl, file.type.toLowerCase(), 240);
+      let finalDataUrl = rawDataUrl;
+      const smallDirectTypes = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif', 'image/x-icon', 'image/vnd.microsoft.icon']);
+      if (file.size > 200 * 1024 || (!smallDirectTypes.has(file.type.toLowerCase()) && !isIco)) {
+        finalDataUrl = await new Promise<string>((resolve) => {
+          const img = new Image();
+          img.onload = () => {
+            const maxDim = 256;
+            const scale = Math.min(1, maxDim / Math.max(img.width || maxDim, img.height || maxDim));
+            const width = Math.max(1, Math.round((img.width || maxDim) * scale));
+            const height = Math.max(1, Math.round((img.height || maxDim) * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve(rawDataUrl);
+              return;
+            }
+            ctx.drawImage(img, 0, 0, width, height);
+            const compressed = canvas.toDataURL('image/png');
+            resolve(compressed.length < rawDataUrl.length || !smallDirectTypes.has(file.type.toLowerCase()) ? compressed : rawDataUrl);
+          };
+          img.onerror = () => resolve(rawDataUrl);
+          img.src = rawDataUrl;
+        });
+      }
 
-      let latestForm: StoreSettings = {
+      const nextForm: StoreSettings = {
         ...form,
         paymentGateways: {
           ...form.paymentGateways,
@@ -308,20 +293,8 @@ export function AdminSettings({
           },
         },
       };
-      setForm((prev) => {
-        latestForm = {
-          ...prev,
-          paymentGateways: {
-            ...prev.paymentGateways,
-            [gateway]: {
-              ...prev.paymentGateways[gateway],
-              logoUrl: finalDataUrl,
-            },
-          },
-        };
-        return latestForm;
-      });
-      await persistSettings(latestForm, 'Payment gateway logo updated and synced.');
+      setForm(nextForm);
+      void persistSettings(nextForm, 'Payment gateway logo updated and synced.');
     } catch {
       setErrorBanner('Could not read the selected image file.');
     }

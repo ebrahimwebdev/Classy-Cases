@@ -17,7 +17,7 @@ import {
   User,
   XCircle,
 } from 'lucide-react';
-import { useFirebaseAuth } from '../context/FirebaseAuthContext';
+import { formatFirebaseAuthError, useFirebaseAuth } from '../context/FirebaseAuthContext';
 import { formatTaka } from '../models/phoneCase';
 import {
   saveCustomerOrderToFirestore,
@@ -263,11 +263,13 @@ export function MyOrdersSection({
   onOpenAccount,
   initialTab = 'history',
 }: MyOrdersSectionProps) {
-  const { user, idToken } = useFirebaseAuth();
+  const { user, idToken, signInWithGoogle } = useFirebaseAuth();
   const [apiOrders, setApiOrders] = useState<Order[]>([]);
   const [firestoreOrders, setFirestoreOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [googleSigningIn, setGoogleSigningIn] = useState(false);
+  const [authBannerError, setAuthBannerError] = useState('');
 
   const [sectionTab, setSectionTab] = useState<'history' | 'tracking'>(initialTab);
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'delivered' | 'cancelled'>('all');
@@ -416,6 +418,18 @@ export function MyOrdersSection({
   useEffect(() => {
     fetchOrders(true);
   }, [fetchOrders]);
+
+  async function handleQuickGoogleSignIn() {
+    setAuthBannerError('');
+    setGoogleSigningIn(true);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      setAuthBannerError(formatFirebaseAuthError(err));
+    } finally {
+      setGoogleSigningIn(false);
+    }
+  }
 
   async function handleTrackAndSyncOrder(e: React.FormEvent) {
     e.preventDefault();
@@ -632,6 +646,19 @@ export function MyOrdersSection({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {!user && (
+              <button
+                type="button"
+                onClick={handleQuickGoogleSignIn}
+                disabled={googleSigningIn}
+                className="px-3.5 py-2 rounded-xl border border-[#DFCFB0] bg-[#FAF4E6] text-[#2B1416] text-xs font-semibold hover:border-[#650108] transition-colors inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
+              >
+                {googleSigningIn ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#650108]" />
+                ) : null}
+                <span>Continue with Google</span>
+              </button>
+            )}
             {onOpenAccount && (
               <button
                 type="button"
@@ -643,6 +670,9 @@ export function MyOrdersSection({
             )}
           </div>
         </div>
+        {authBannerError && (
+          <p className="text-xs text-red-600 font-medium">{authBannerError}</p>
+        )}
       </div>
 
       {/* Track Any Order Form Bar */}

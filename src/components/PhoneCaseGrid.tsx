@@ -33,14 +33,13 @@ export function PhoneCaseCard({
           onClick={() => onSelectProduct(product)}
           className="relative aspect-square rounded-lg overflow-hidden bg-white border border-[#EDE2C9] mb-2.5 sm:mb-3 cursor-pointer group"
         >
-          {!product.image?.trim() || imageError ? (
+          {imageError ? (
             <div className="w-full h-full bg-gradient-to-br from-[#FAF4E6] to-[#F2E8D2] flex flex-col items-center justify-center p-3 text-center">
               <Smartphone className="w-7 h-7 text-[#650108]/50 mb-1.5" />
               <span className="text-[11px] font-medium text-[#6B4C4E] line-clamp-2">{product.title}</span>
             </div>
           ) : (
             <img
-              key={product.image}
               src={product.image}
               alt={product.title}
               draggable={false}

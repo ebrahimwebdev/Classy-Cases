@@ -29,7 +29,7 @@ import type {
   StoreSettings,
   Subscriber,
 } from './src/types.ts';
-import { isSqlConfigured, markSqlUnavailable } from './src/db/index.ts';
+import { isSqlConfigured } from './src/db/index.ts';
 import {
   deleteCategoryFromSql,
   deleteExpenseFromSql,
@@ -125,7 +125,6 @@ interface StoreDatabase extends StoreSnapshot {
   adminOwnerUid?: string | null;
   sessionSecret?: string;
   catalogModified?: boolean;
-  settingsModified?: boolean;
 }
 
 const PRIMARY_DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -939,36 +938,23 @@ async function ensureStoreLoaded(): Promise<void> {
       return;
     }
 
-    try {
-      const sqlSnapshot = await loadOrSeedStoreFromSql(() => {
-        if (!process.env.SESSION_SECRET?.trim() && !diskSnapshot.sessionSecret) {
-          diskSnapshot.sessionSecret = crypto.randomBytes(32).toString('hex');
-        }
-        return diskSnapshot;
-      });
-
-      db = {
-        ...sqlSnapshot,
-        expenses: Array.isArray(sqlSnapshot.expenses) ? sqlSnapshot.expenses : [],
-        reviews: Array.isArray(sqlSnapshot.reviews) ? sqlSnapshot.reviews : [],
-        adminOwnerUid: sqlSnapshot.adminOwnerUid ?? null,
-      };
-
-      if (!process.env.SESSION_SECRET?.trim() && !db.sessionSecret) {
-        db.sessionSecret = crypto.randomBytes(32).toString('hex');
-        await saveStoreConfigToSql({ sessionSecret: db.sessionSecret });
+    const sqlSnapshot = await loadOrSeedStoreFromSql(() => {
+      if (!process.env.SESSION_SECRET?.trim() && !diskSnapshot.sessionSecret) {
+        diskSnapshot.sessionSecret = crypto.randomBytes(32).toString('hex');
       }
-    } catch (sqlErr) {
-      const reason = sqlErr instanceof Error ? sqlErr.message : String(sqlErr);
-      console.warn(
-        `[Classy Cases] Cloud SQL unreachable (${reason}); using local store snapshot fallback.`
-      );
-      markSqlUnavailable();
-      db = diskSnapshot;
-      if (!process.env.SESSION_SECRET?.trim() && !db.sessionSecret) {
-        db.sessionSecret = crypto.randomBytes(32).toString('hex');
-        saveDatabase();
-      }
+      return diskSnapshot;
+    });
+
+    db = {
+      ...sqlSnapshot,
+      expenses: Array.isArray(sqlSnapshot.expenses) ? sqlSnapshot.expenses : [],
+      reviews: Array.isArray(sqlSnapshot.reviews) ? sqlSnapshot.reviews : [],
+      adminOwnerUid: sqlSnapshot.adminOwnerUid ?? null,
+    };
+
+    if (!process.env.SESSION_SECRET?.trim() && !db.sessionSecret) {
+      db.sessionSecret = crypto.randomBytes(32).toString('hex');
+      await saveStoreConfigToSql({ sessionSecret: db.sessionSecret });
     }
 
     storeLoaded = true;
@@ -1760,7 +1746,6 @@ async function startServer() {
       categories: db.categories.filter((c) => c.active !== false),
       products: db.products.filter((p) => p.active !== false),
       catalogModified: Boolean(db.catalogModified),
-      settingsModified: Boolean(db.settingsModified),
     });
   });
 
@@ -2911,7 +2896,6 @@ async function startServer() {
       expenses: db.expenses || [],
       reviews: db.reviews || [],
       catalogModified: Boolean(db.catalogModified),
-      settingsModified: Boolean(db.settingsModified),
     });
   });
 
@@ -2927,15 +2911,11 @@ async function startServer() {
       .map((item) => {
         const price = Number.isFinite(Number(item.price)) ? Math.max(0, Number(item.price)) : 0;
         const originalPrice = Number.isFinite(Number(item.originalPrice)) ? Math.max(0, Number(item.originalPrice)) : price;
-        const isSafeOrMedia = (val: unknown): val is string =>
-          typeof val === 'string' && (val.trim().startsWith('/media/') || isSafeImageSource(val));
-        const rawImage = typeof item.image === 'string' ? item.image.trim() : '';
-        const safeImg = rawImage && isSafeOrMedia(rawImage) ? rawImage : '';
+        const safeImg = isSafeImageSource(item.image)
+          ? item.image.trim()
+          : '/src/assets/images/case_magsafe_frosted_gold_1795455910914.jpg';
         const safeGallery = Array.isArray(item.galleryImages)
-          ? item.galleryImages
-              .filter(isSafeOrMedia)
-              .map((g) => g.trim())
-              .slice(0, 4)
+          ? item.galleryImages.filter(isSafeImageSource).map((g) => g.trim()).slice(0, 4)
           : [];
         return {
           ...item,
@@ -3107,54 +3087,12 @@ async function startServer() {
   });
 
   app.put('/api/admin/products/:id', requireAdmin, async (req, res) => {
-    const body = req.body || {};
-    let product = db.products.find((p) => p.id === req.params.id);
+    const product = db.products.find((p) => p.id === req.params.id);
     if (!product) {
-      const fallbackTitle = typeof body.title === 'string' ? body.title.trim() : '';
-      if (!fallbackTitle) {
-        res.status(404).json({ error: 'Product not found' });
-        return;
-      }
-      product = {
-        id: req.params.id,
-        title: fallbackTitle,
-        slug:
-          fallbackTitle
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '-')
-            .replace(/^-+|-+$/g, '') || req.params.id,
-        category: typeof body.category === 'string' && body.category.trim() ? body.category.trim() : 'Motorola',
-        brand: '',
-        alsoShowIn: [],
-        brandModels: ['Standard Fit'],
-        variantOptions: [],
-        variants: [],
-        price: 0,
-        originalPrice: 0,
-        costPrice: 0,
-        discountPercent: 0,
-        stock: 0,
-        lowStockThreshold: 5,
-        trackStock: true,
-        preOrderMode: 'store_default',
-        sku: `CC-${Date.now().toString().slice(-4)}`,
-        image: '',
-        galleryImages: [],
-        shortDescription: '',
-        description: '',
-        requiresShipping: true,
-        weightKg: 0.5,
-        shippingClass: 'No class',
-        specifications: [],
-        customerPrompt: '',
-        seoTitle: '',
-        seoDescription: '',
-        active: true,
-        featured: false,
-        createdAt: new Date().toISOString(),
-      };
-      db.products.unshift(product);
+      res.status(404).json({ error: 'Product not found' });
+      return;
     }
+    const body = req.body || {};
     const {
       title,
       slug,
@@ -4054,7 +3992,6 @@ async function startServer() {
       if (isSqlConfigured()) {
         await saveStoreConfigToSql({ settings: s });
       }
-      db.settingsModified = true;
       saveDatabase();
       res.json({ settings: s });
     } catch (err) {

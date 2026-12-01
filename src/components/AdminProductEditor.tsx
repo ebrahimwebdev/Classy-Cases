@@ -309,45 +309,32 @@ export function AdminProductEditor({
 
     const lowerType = file.type.toLowerCase();
     const directTypes = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif']);
-    // Only skip re-encoding for already-small optimized images under ~160 KB binary (~215k chars base64)
-    if (rawDataUrl.length <= 215000 && directTypes.has(lowerType)) {
+    if (file.size <= 450 * 1024 && directTypes.has(lowerType)) {
       return rawDataUrl;
     }
 
     return await new Promise<string>((resolve, reject) => {
       const img = new Image();
       img.onload = () => {
-        const renderAt = (maxDim: number, quality: number): string => {
-          const scale = Math.min(1, maxDim / Math.max(img.width || maxDim, img.height || maxDim));
-          const width = Math.max(1, Math.round((img.width || maxDim) * scale));
-          const height = Math.max(1, Math.round((img.height || maxDim) * scale));
-          const canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) return rawDataUrl;
-          ctx.drawImage(img, 0, 0, width, height);
-          const preferredType = lowerType === 'image/png' ? 'image/webp' : 'image/jpeg';
-          const out = canvas.toDataURL(preferredType, quality);
-          if (out.startsWith(`data:${preferredType}`)) return out;
-          return canvas.toDataURL('image/jpeg', quality);
-        };
-
-        const attempts: Array<[number, number]> = [
-          [960, 0.82],
-          [960, 0.7],
-          [760, 0.65],
-          [640, 0.58],
-        ];
-        let best = rawDataUrl;
-        for (const [dim, q] of attempts) {
-          const candidate = renderAt(dim, q);
-          if (candidate.length < best.length || !directTypes.has(lowerType)) {
-            best = candidate;
-          }
-          if (best.length <= 215000) break;
+        const maxDim = 1400;
+        const scale = Math.min(1, maxDim / Math.max(img.width || maxDim, img.height || maxDim));
+        const width = Math.max(1, Math.round((img.width || maxDim) * scale));
+        const height = Math.max(1, Math.round((img.height || maxDim) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawDataUrl);
+          return;
         }
-        resolve(best);
+        ctx.drawImage(img, 0, 0, width, height);
+        const outputType = lowerType === 'image/png' ? 'image/webp' : 'image/jpeg';
+        const compressed = canvas.toDataURL(outputType, 0.86);
+        const fallback = compressed.startsWith(`data:${outputType}`)
+          ? compressed
+          : canvas.toDataURL('image/jpeg', 0.86);
+        resolve(fallback.length < rawDataUrl.length || !directTypes.has(lowerType) ? fallback : rawDataUrl);
       };
       img.onerror = () => reject(new Error('Unsupported or corrupted image file. Please choose a PNG, JPG, or WEBP file.'));
       img.src = rawDataUrl;

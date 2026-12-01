@@ -106,25 +106,6 @@ import {
   syncCustomerOrdersBatchToFirestoreAsAdmin,
   syncOrderToFirestoreAsAdmin,
 } from '../services/orderFirestore';
-import {
-  deleteExpenseFromFirestore,
-  deleteProductFromFirestore,
-  deleteReviewFromFirestore,
-  fetchAdminCouponsFromFirestore,
-  fetchAdminExpensesFromFirestore,
-  fetchAdminProductsFromFirestore,
-  fetchAdminStoreSettingsFromFirestore,
-  fetchPublicReviewsFromFirestore,
-  saveCouponToFirestore,
-  saveExpenseToFirestore,
-  saveProductToFirestore,
-  saveReviewToFirestore,
-  saveStoreSettingsToFirestore,
-  syncCouponsBatchToFirestore,
-  syncExpensesBatchToFirestore,
-  syncProductsBatchToFirestore,
-  syncReviewsBatchToFirestore,
-} from '../services/catalogFirestore';
 import { hasLocalCatalogChanges, loadStoredProducts } from '../services/productStorage';
 
 type AdminSection =
@@ -230,9 +211,6 @@ export function AdminDashboard({
   const [reviews, setReviews] = useState<ProductReview[]>([]);
   const [savingHomeReviews, setSavingHomeReviews] = useState(false);
   const [dataLoading, setDataLoading] = useState(false);
-  const [overviewError, setOverviewError] = useState('');
-  const [cloudSyncing, setCloudSyncing] = useState(false);
-  const [cloudSyncStatus, setCloudSyncStatus] = useState('');
 
   // Interactive Dashboard filters
   const [hourlyMode, setHourlyMode] = useState<'Combined' | 'Today' | 'Yesterday'>('Combined');
@@ -335,7 +313,6 @@ export function AdminDashboard({
 
   async function fetchOverview(token: string, options?: { markLocalChanges?: boolean }) {
     setDataLoading(true);
-    setOverviewError('');
     try {
       const res = await fetch('/api/admin/overview', {
         credentials: 'same-origin',
@@ -345,102 +322,15 @@ export function AdminDashboard({
         setAdminToken(null);
         return;
       }
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setOverviewError(
-          typeof data?.error === 'string' && data.error.trim()
-            ? data.error
-            : `Failed to load store data (HTTP ${res.status}).`
-        );
-        return;
-      }
-      setAnalytics(data.analytics ?? null);
+      const data = await res.json();
+      setAnalytics(data.analytics);
       const serverOrders: Order[] = Array.isArray(data.orders) ? data.orders : [];
       setOrders(serverOrders);
       if (auth.currentUser && serverOrders.length > 0) {
         void syncCustomerOrdersBatchToFirestoreAsAdmin(serverOrders).catch(() => {});
       }
       const serverProducts: Product[] = data.products || [];
-      let activeProducts: Product[] = serverProducts;
-
-      if (auth.currentUser) {
-        try {
-          const firestoreProducts = await fetchAdminProductsFromFirestore().catch(() => [] as Product[]);
-          if (!data.catalogModified && firestoreProducts.length > 0) {
-            const syncRes = await fetch('/api/admin/products/sync', {
-              method: 'POST',
-              credentials: 'same-origin',
-              headers: {
-                'Content-Type': 'application/json',
-                'X-Requested-With': 'XMLHttpRequest',
-                Authorization: `Bearer ${token}`,
-              },
-              body: JSON.stringify({ products: firestoreProducts }),
-            });
-            if (syncRes.ok) {
-              const syncData = await syncRes.json().catch(() => ({}));
-              activeProducts = Array.isArray(syncData.products) ? syncData.products : firestoreProducts;
-            } else {
-              activeProducts = firestoreProducts;
-            }
-            persistProducts(activeProducts, true);
-          } else if (!data.catalogModified && hasLocalCatalogChanges()) {
-            const storedProducts = loadStoredProducts();
-            if (storedProducts) {
-              const syncRes = await fetch('/api/admin/products/sync', {
-                method: 'POST',
-                credentials: 'same-origin',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'X-Requested-With': 'XMLHttpRequest',
-                  Authorization: `Bearer ${token}`,
-                },
-                body: JSON.stringify({ products: storedProducts }),
-              });
-              if (syncRes.ok) {
-                const syncData = await syncRes.json().catch(() => ({}));
-                activeProducts = syncData.products || storedProducts;
-                persistProducts(activeProducts, true);
-              } else {
-                syncWithServerCatalog(serverProducts, false);
-              }
-            } else {
-              syncWithServerCatalog(serverProducts, false);
-            }
-            if (activeProducts.length > 0) {
-              void syncProductsBatchToFirestore(activeProducts).catch(() => {});
-            }
-          } else if (options?.markLocalChanges) {
-            persistProducts(serverProducts, true);
-          } else {
-            if (firestoreProducts.length > 0 && serverProducts.length > 0) {
-              const fsById = new Map(firestoreProducts.map((item) => [item.id, item]));
-              const merged = serverProducts.map((srv) => {
-                const fsItem = fsById.get(srv.id);
-                if (!srv.image && fsItem?.image) {
-                  return {
-                    ...srv,
-                    image: fsItem.image,
-                    galleryImages: srv.galleryImages?.length ? srv.galleryImages : fsItem.galleryImages,
-                  };
-                }
-                return srv;
-              });
-              activeProducts = merged;
-            }
-            syncWithServerCatalog(activeProducts, Boolean(data.catalogModified));
-            if (firestoreProducts.length === 0 && activeProducts.length > 0) {
-              void syncProductsBatchToFirestore(activeProducts).catch(() => {});
-            }
-          }
-        } catch {
-          if (options?.markLocalChanges) {
-            persistProducts(serverProducts, true);
-          } else {
-            syncWithServerCatalog(serverProducts, Boolean(data.catalogModified));
-          }
-        }
-      } else if (!data.catalogModified && hasLocalCatalogChanges()) {
+      if (!data.catalogModified && hasLocalCatalogChanges()) {
         const storedProducts = loadStoredProducts();
         if (storedProducts) {
           const syncRes = await fetch('/api/admin/products/sync', {
@@ -467,13 +357,8 @@ export function AdminDashboard({
       } else {
         syncWithServerCatalog(serverProducts, Boolean(data.catalogModified));
       }
-
       const serverCategories: Category[] = Array.isArray(data.categories) ? data.categories : [];
       let mergedCategories = serverCategories;
-      let resolvedSettings: StoreSettings | null = data.settings || null;
-      let resolvedCoupons: Coupon[] = Array.isArray(data.coupons) ? data.coupons : [];
-      let resolvedExpenses: Expense[] = Array.isArray(data.expenses) ? data.expenses : [];
-      let resolvedReviews: ProductReview[] = Array.isArray(data.reviews) ? data.reviews : [];
 
       if (auth.currentUser) {
         try {
@@ -505,90 +390,14 @@ export function AdminDashboard({
         } catch {
           // Keep server categories available if Firestore read is unavailable
         }
-
-        try {
-          const firestoreSettings = await fetchAdminStoreSettingsFromFirestore().catch(() => null);
-          if (!data.settingsModified && firestoreSettings) {
-            const settingsRes = await fetch('/api/admin/settings', {
-              method: 'PUT',
-              credentials: 'same-origin',
-              headers: {
-                'Content-Type': 'application/json',
-                'X-Requested-With': 'XMLHttpRequest',
-                Authorization: `Bearer ${token}`,
-              },
-              body: JSON.stringify(firestoreSettings),
-            });
-            if (settingsRes.ok) {
-              const sData = await settingsRes.json().catch(() => ({}));
-              resolvedSettings = sData.settings || firestoreSettings;
-            } else {
-              resolvedSettings = firestoreSettings;
-            }
-          } else if (!firestoreSettings && resolvedSettings) {
-            void saveStoreSettingsToFirestore(resolvedSettings).catch(() => {});
-          }
-        } catch {
-          // Keep server settings if Firestore config is unavailable
-        }
-
-        try {
-          const firestoreCoupons = await fetchAdminCouponsFromFirestore().catch(() => [] as Coupon[]);
-          if (firestoreCoupons.length === 0 && resolvedCoupons.length > 0) {
-            void syncCouponsBatchToFirestore(resolvedCoupons).catch(() => {});
-          } else if (firestoreCoupons.length > 0) {
-            const existingCodes = new Set(resolvedCoupons.map((c) => c.code.toUpperCase()));
-            const missingCoupons = firestoreCoupons.filter((c) => c.code && !existingCodes.has(c.code.toUpperCase()));
-            for (const mc of missingCoupons) {
-              const createRes = await fetch('/api/admin/coupons', {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  Authorization: `Bearer ${token}`,
-                },
-                body: JSON.stringify({ code: mc.code, discountPercent: mc.discountPercent }),
-              }).catch(() => null);
-              if (createRes?.ok) {
-                const createdData = await createRes.json().catch(() => ({}));
-                if (createdData.coupon) {
-                  resolvedCoupons = [createdData.coupon, ...resolvedCoupons];
-                }
-              }
-            }
-          }
-        } catch {
-          // Keep server coupons
-        }
-
-        try {
-          const firestoreExpenses = await fetchAdminExpensesFromFirestore().catch(() => [] as Expense[]);
-          if (firestoreExpenses.length === 0 && resolvedExpenses.length > 0) {
-            void syncExpensesBatchToFirestore(resolvedExpenses).catch(() => {});
-          } else if (firestoreExpenses.length > 0 && resolvedExpenses.length === 0) {
-            resolvedExpenses = firestoreExpenses;
-          }
-        } catch {
-          // Keep server expenses
-        }
-
-        try {
-          const firestoreReviews = await fetchPublicReviewsFromFirestore().catch(() => [] as ProductReview[]);
-          if (firestoreReviews.length === 0 && resolvedReviews.length > 0) {
-            void syncReviewsBatchToFirestore(resolvedReviews).catch(() => {});
-          } else if (firestoreReviews.length > 0 && resolvedReviews.length === 0) {
-            resolvedReviews = firestoreReviews;
-          }
-        } catch {
-          // Keep server reviews
-        }
       }
 
       setCategories(mergedCategories);
-      setSettings(resolvedSettings);
+      setSettings(data.settings || null);
       setSubscribers(data.subscribers || []);
-      setCoupons(resolvedCoupons);
-      setExpenses(resolvedExpenses);
-      setReviews(resolvedReviews);
+      setCoupons(data.coupons || []);
+      setExpenses(data.expenses || []);
+      setReviews(data.reviews || []);
 
       try {
         const custRes = await fetch('/api/admin/customers?status=registered&sortBy=newest&limit=25', {
@@ -628,47 +437,6 @@ export function AdminDashboard({
       body: JSON.stringify({ idToken }),
     }).catch(() => {});
   }, [signInWithGoogle]);
-
-  async function handleManualCloudSync() {
-    setCloudSyncing(true);
-    setCloudSyncStatus('');
-    try {
-      if (!auth.currentUser) {
-        await connectVerifiedGoogleAdmin();
-      }
-      if (!auth.currentUser) {
-        setCloudSyncStatus('Connect failed');
-        return;
-      }
-      await syncProductsBatchToFirestore(products);
-      if (categories.length > 0) {
-        await syncCategoriesToFirestore(categories);
-      }
-      if (settings) {
-        await saveStoreSettingsToFirestore(settings);
-      }
-      if (orders.length > 0) {
-        await syncCustomerOrdersBatchToFirestoreAsAdmin(orders);
-      }
-      if (coupons.length > 0) {
-        await syncCouponsBatchToFirestore(coupons);
-      }
-      if (expenses.length > 0) {
-        await syncExpensesBatchToFirestore(expenses);
-      }
-      if (reviews.length > 0) {
-        await syncReviewsBatchToFirestore(reviews);
-      }
-      setCloudSyncStatus('Synced');
-      window.setTimeout(() => setCloudSyncStatus(''), 3000);
-    } catch (err) {
-      console.warn('Cloud sync error:', err);
-      setCloudSyncStatus('Sync failed');
-      window.setTimeout(() => setCloudSyncStatus(''), 3500);
-    } finally {
-      setCloudSyncing(false);
-    }
-  }
 
   const dismissLiveToast = useCallback((id: string) => {
     const existingTimer = toastTimeoutsRef.current.get(id);
@@ -833,6 +601,46 @@ export function AdminDashboard({
     }
   }
 
+  async function handleGoogleAdminSignIn() {
+    setAuthError('');
+    setAuthSubmitting(true);
+    try {
+      const { idToken } = await signInWithGoogle();
+      const res = await fetch('/api/admin/auth/firebase', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ idToken }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAuthError(data.error || 'Google sign-in failed.');
+        return;
+      }
+      setNeedsSetup(false);
+      setAdminToken(data.token);
+      setPasswordInput('');
+      setConfirmPasswordInput('');
+    } catch (err: unknown) {
+      const code = typeof err === 'object' && err && 'code' in err ? String((err as { code?: unknown }).code) : '';
+      if (code === 'auth/popup-closed-by-user') {
+        setAuthError('Google sign-in popup was closed before finishing.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `Add "${window.location.hostname}" to Firebase Authentication Authorized Domains, or sign in with your admin password below.`
+        );
+      } else {
+        setAuthError('Could not complete Google sign-in. Please try again.');
+      }
+    } finally {
+      setAuthSubmitting(false);
+    }
+  }
+
   async function handleAdminLogout() {
     try {
       await fetch('/api/admin/auth/logout', {
@@ -911,14 +719,7 @@ export function AdminDashboard({
         throw new Error(data.error || 'Failed to save product. Please try again.');
       }
       if (data.product) {
-        let saved: Product = data.product;
-        if (auth.currentUser) {
-          const existingIdx = editingProduct ? Math.max(0, products.findIndex((p) => p.id === saved.id)) : 0;
-          saved = await saveProductToFirestore(saved, existingIdx).catch((err) => {
-            console.warn('Firestore product save skipped:', err);
-            return saved;
-          });
-        }
+        const saved: Product = data.product;
         const nextProducts = editingProduct
           ? products.map((p) => (p.id === saved.id ? saved : p))
           : [saved, ...products];
@@ -948,11 +749,7 @@ export function AdminDashboard({
     if (res.ok) {
       const data = await res.json().catch(() => ({}));
       if (data.product) {
-        let saved: Product = data.product;
-        if (auth.currentUser) {
-          saved = await saveProductToFirestore(saved, 0).catch(() => saved);
-        }
-        persistProducts([saved, ...products], true);
+        persistProducts([data.product, ...products], true);
       }
       await fetchOverview(adminToken, { markLocalChanges: true });
     }
@@ -973,10 +770,6 @@ export function AdminDashboard({
     if (res.ok) {
       const data = await res.json().catch(() => ({}));
       if (data.product) {
-        if (auth.currentUser) {
-          const idx = Math.max(0, products.findIndex((item) => item.id === p.id));
-          await saveProductToFirestore(data.product as Product, idx).catch(() => {});
-        }
         persistProducts(
           products.map((item) => (item.id === p.id ? data.product : item)),
           true
@@ -1006,11 +799,7 @@ export function AdminDashboard({
     if (res.ok) {
       const data = await res.json().catch(() => ({}));
       if (data.product) {
-        let saved: Product = data.product;
-        if (auth.currentUser) {
-          saved = await saveProductToFirestore(saved, 0).catch(() => saved);
-        }
-        persistProducts([saved, ...products], true);
+        persistProducts([data.product, ...products], true);
       }
       fetchOverview(adminToken, { markLocalChanges: true });
     }
@@ -1087,11 +876,6 @@ export function AdminDashboard({
       },
     });
     if (res.ok) {
-      if (auth.currentUser) {
-        await deleteProductFromFirestore(id).catch((err) => {
-          console.warn('Firestore product delete skipped:', err);
-        });
-      }
       persistProducts(
         products.filter((p) => p.id !== id),
         true
@@ -1147,10 +931,6 @@ export function AdminDashboard({
     if (res.ok) {
       const data = await res.json().catch(() => ({}));
       if (data.product) {
-        if (auth.currentUser) {
-          const idx = Math.max(0, products.findIndex((item) => item.id === p.id));
-          await saveProductToFirestore(data.product as Product, idx).catch(() => {});
-        }
         persistProducts(
           products.map((item) => (item.id === p.id ? data.product : item)),
           true
@@ -1303,12 +1083,6 @@ export function AdminDashboard({
 
     if (updatedProductsMap.size > 0) {
       const nextProducts = products.map((p) => updatedProductsMap.get(p.id) || p);
-      if (auth.currentUser) {
-        for (const updatedProd of updatedProductsMap.values()) {
-          const idx = Math.max(0, nextProducts.findIndex((item) => item.id === updatedProd.id));
-          await saveProductToFirestore(updatedProd, idx).catch(() => {});
-        }
-      }
       persistProducts(nextProducts, true);
       await fetchOverview(adminToken, { markLocalChanges: true });
     }
@@ -1353,10 +1127,6 @@ export function AdminDashboard({
       body: JSON.stringify({ code: newCouponCode.trim(), discountPercent: Number(newCouponPct) }),
     });
     if (res.ok) {
-      const data = await res.json().catch(() => ({}));
-      if (data.coupon && auth.currentUser) {
-        await saveCouponToFirestore(data.coupon as Coupon).catch(() => {});
-      }
       setNewCouponCode('');
       fetchOverview(adminToken);
     }
@@ -1378,13 +1148,7 @@ export function AdminDashboard({
       },
       body: JSON.stringify(payload),
     });
-    if (res.ok) {
-      const data = await res.json().catch(() => ({}));
-      if (data.expense && auth.currentUser) {
-        await saveExpenseToFirestore(data.expense as Expense).catch(() => {});
-      }
-      await fetchOverview(adminToken);
-    }
+    if (res.ok) await fetchOverview(adminToken);
   }
 
   async function handleDeleteExpense(id: string) {
@@ -1393,12 +1157,7 @@ export function AdminDashboard({
       method: 'DELETE',
       headers: { Authorization: `Bearer ${adminToken}` },
     });
-    if (res.ok) {
-      if (auth.currentUser) {
-        await deleteExpenseFromFirestore(id).catch(() => {});
-      }
-      await fetchOverview(adminToken);
-    }
+    if (res.ok) await fetchOverview(adminToken);
   }
 
   async function handleToggleReviewVerified(review: ProductReview) {
@@ -1411,13 +1170,7 @@ export function AdminDashboard({
       },
       body: JSON.stringify({ verifiedPurchase: !review.verifiedPurchase }),
     });
-    if (res.ok) {
-      const data = await res.json().catch(() => ({}));
-      if (data.review && auth.currentUser) {
-        await saveReviewToFirestore(data.review as ProductReview).catch(() => {});
-      }
-      await fetchOverview(adminToken);
-    }
+    if (res.ok) await fetchOverview(adminToken);
   }
 
   async function handleDeleteReview(id: string) {
@@ -1426,12 +1179,7 @@ export function AdminDashboard({
       method: 'DELETE',
       headers: { Authorization: `Bearer ${adminToken}` },
     });
-    if (res.ok) {
-      if (auth.currentUser) {
-        await deleteReviewFromFirestore(id).catch(() => {});
-      }
-      await fetchOverview(adminToken);
-    }
+    if (res.ok) await fetchOverview(adminToken);
   }
 
   async function handleToggleHomeFiveStarReviews(nextValue: boolean) {
@@ -1473,11 +1221,6 @@ export function AdminDashboard({
       const data = await res.json();
       if (res.ok && data.settings) {
         setSettings(data.settings);
-        if (auth.currentUser) {
-          await saveStoreSettingsToFirestore(data.settings as StoreSettings).catch((err) => {
-            console.warn('Firestore settings sync skipped:', err);
-          });
-        }
       }
     } finally {
       setSavingHomeReviews(false);
@@ -1508,6 +1251,43 @@ export function AdminDashboard({
             </div>
             <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
               <Lock className="w-5 h-5" />
+            </div>
+          </div>
+
+          <div className="space-y-4">
+            <button
+              type="button"
+              onClick={handleGoogleAdminSignIn}
+              disabled={authSubmitting}
+              className="w-full py-2.5 px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors disabled:opacity-60 flex items-center justify-center gap-2.5 shadow-xs"
+            >
+              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="#4285F4"
+                  d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                />
+              </svg>
+              <span>Continue with Google</span>
+            </button>
+
+            <div className="relative flex items-center py-1">
+              <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
+              <span className="shrink mx-3 text-[11px] font-medium text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+                or use password
+              </span>
+              <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
             </div>
           </div>
 
@@ -1596,14 +1376,7 @@ export function AdminDashboard({
           initialTab={settingsInitialTab}
           categories={categories}
           products={products}
-          onSettingsUpdated={(updated) => {
-            setSettings(updated);
-            if (auth.currentUser) {
-              void saveStoreSettingsToFirestore(updated).catch((err) => {
-                console.warn('Firestore settings sync skipped:', err);
-              });
-            }
-          }}
+          onSettingsUpdated={(updated) => setSettings(updated)}
           onCloseToDashboard={() => setActiveSection('Dashboard')}
           onOpenStorefront={onBackToStore}
         />
@@ -2353,37 +2126,6 @@ export function AdminDashboard({
 
             <button
               type="button"
-              onClick={handleManualCloudSync}
-              disabled={cloudSyncing}
-              title={
-                firebaseUser
-                  ? 'Connected to Firebase Cloud — click to sync all products, photos & settings'
-                  : 'Connect Google Admin to save all products, photos & settings to Firebase Cloud'
-              }
-              className={`h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60 ${
-                firebaseUser
-                  ? 'border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-500/25'
-                  : 'border-amber-200 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/25'
-              }`}
-            >
-              {cloudSyncing ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : firebaseUser ? (
-                <CheckCircle2 className="w-3.5 h-3.5" />
-              ) : (
-                <CloudUpload className="w-3.5 h-3.5" />
-              )}
-              <span className="hidden sm:inline">
-                {cloudSyncStatus
-                  ? cloudSyncStatus
-                  : firebaseUser
-                    ? 'Cloud Synced'
-                    : 'Enable Cloud Sync'}
-              </span>
-            </button>
-
-            <button
-              type="button"
               onClick={onBackToStore}
               title="View Storefront"
               className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center hover:bg-indigo-100 dark:hover:bg-indigo-500/25"
@@ -2482,59 +2224,6 @@ export function AdminDashboard({
         {/* Viewport Content */}
         <main className="flex-1 p-4 sm:p-6 overflow-y-auto">
           <div className="max-w-7xl mx-auto space-y-5">
-            {overviewError && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-500/10 px-4 py-3 text-xs text-rose-800 dark:text-rose-200">
-                <div className="flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
-                  <span>{overviewError}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => adminToken && fetchOverview(adminToken)}
-                  className="px-3 py-1.5 rounded-lg bg-rose-600 text-white font-semibold hover:bg-rose-700 transition-colors cursor-pointer"
-                >
-                  Retry
-                </button>
-              </div>
-            )}
-
-            {activeSection === 'Settings' && !settings && (
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center max-w-lg mx-auto">
-                {dataLoading ? (
-                  <div className="flex flex-col items-center gap-3 text-slate-600 dark:text-slate-300">
-                    <Loader2 className="w-6 h-6 animate-spin text-indigo-500" />
-                    <p className="text-sm font-medium">Loading store settings...</p>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                      Store settings could not be loaded yet.
-                    </p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {overviewError || 'The backend database did not return store settings.'}
-                    </p>
-                    <div className="flex items-center justify-center gap-2 pt-2">
-                      <button
-                        type="button"
-                        onClick={() => adminToken && fetchOverview(adminToken)}
-                        className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                        <span>Reload Settings</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setActiveSection('Dashboard')}
-                        className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                      >
-                        Back to Dashboard
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
             {/* DASHBOARD VIEW (Screenshot 2) */}
             {activeSection === 'Dashboard' && (
               <>

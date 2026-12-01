@@ -164,8 +164,12 @@ export const requireAuth = async (
     }
     req.user = decodedToken;
     if (isSqlConfigured()) {
-      const dbUser = await getOrCreateUser(decodedToken.uid, decodedToken.email || '');
-      req.dbUserId = dbUser?.id;
+      try {
+        const dbUser = await getOrCreateUser(decodedToken.uid, decodedToken.email || '');
+        req.dbUserId = dbUser?.id;
+      } catch (sqlErr) {
+        console.warn('[Auth] Skipping SQL user lookup:', sqlErr);
+      }
     }
     next();
   } catch (error) {

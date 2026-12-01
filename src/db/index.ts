@@ -6,7 +6,14 @@ declare global {
   var _postgresPool: Pool | undefined;
 }
 
+let _sqlUnavailable = false;
+
+export function markSqlUnavailable(): void {
+  _sqlUnavailable = true;
+}
+
 export function isSqlConfigured(): boolean {
+  if (_sqlUnavailable) return false;
   return Boolean(
     process.env.SQL_HOST &&
       process.env.SQL_USER &&
@@ -23,7 +30,7 @@ export const createPool = () => {
       password: process.env.SQL_PASSWORD,
       database: process.env.SQL_DB_NAME,
       max: 10,
-      connectionTimeoutMillis: 15000,
+      connectionTimeoutMillis: 4000,
     });
 
     global._postgresPool.on('error', (err) => {

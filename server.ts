@@ -29,7 +29,7 @@ import type {
   StoreSettings,
   Subscriber,
 } from './src/types.ts';
-import { isSqlConfigured } from './src/db/index.ts';
+import { isSqlConfigured, markSqlUnavailable } from './src/db/index.ts';
 import {
   deleteCategoryFromSql,
   deleteExpenseFromSql,
@@ -878,6 +878,9 @@ function loadDatabase(): StoreDatabase {
   try {
     const raw = fs.readFileSync(readCandidate, 'utf8');
     const parsed = JSON.parse(raw) as StoreDatabase;
+    if (!parsed.settings || typeof parsed.settings !== 'object') {
+      parsed.settings = createInitialData().settings;
+    }
     if (!Array.isArray(parsed.expenses)) {
       parsed.expenses = [];
     }
@@ -938,23 +941,41 @@ async function ensureStoreLoaded(): Promise<void> {
       return;
     }
 
-    const sqlSnapshot = await loadOrSeedStoreFromSql(() => {
-      if (!process.env.SESSION_SECRET?.trim() && !diskSnapshot.sessionSecret) {
-        diskSnapshot.sessionSecret = crypto.randomBytes(32).toString('hex');
+    try {
+      const sqlSnapshot = await loadOrSeedStoreFromSql(() => {
+        if (!process.env.SESSION_SECRET?.trim() && !diskSnapshot.sessionSecret) {
+          diskSnapshot.sessionSecret = crypto.randomBytes(32).toString('hex');
+        }
+        return diskSnapshot;
+      });
+
+      db = {
+        ...sqlSnapshot,
+        settings:
+          sqlSnapshot.settings && typeof sqlSnapshot.settings === 'object'
+            ? sqlSnapshot.settings
+            : diskSnapshot.settings,
+        expenses: Array.isArray(sqlSnapshot.expenses) ? sqlSnapshot.expenses : [],
+        reviews: Array.isArray(sqlSnapshot.reviews) ? sqlSnapshot.reviews : [],
+        adminOwnerUid: sqlSnapshot.adminOwnerUid ?? null,
+      };
+
+      if (!process.env.SESSION_SECRET?.trim() && !db.sessionSecret) {
+        db.sessionSecret = crypto.randomBytes(32).toString('hex');
+        try {
+          await saveStoreConfigToSql({ sessionSecret: db.sessionSecret });
+        } catch (sqlErr) {
+          console.warn('[Store] Failed to persist sessionSecret to SQL:', sqlErr);
+        }
       }
-      return diskSnapshot;
-    });
-
-    db = {
-      ...sqlSnapshot,
-      expenses: Array.isArray(sqlSnapshot.expenses) ? sqlSnapshot.expenses : [],
-      reviews: Array.isArray(sqlSnapshot.reviews) ? sqlSnapshot.reviews : [],
-      adminOwnerUid: sqlSnapshot.adminOwnerUid ?? null,
-    };
-
-    if (!process.env.SESSION_SECRET?.trim() && !db.sessionSecret) {
-      db.sessionSecret = crypto.randomBytes(32).toString('hex');
-      await saveStoreConfigToSql({ sessionSecret: db.sessionSecret });
+    } catch (sqlErr) {
+      console.warn('[Store] Cloud SQL unreachable; falling back to local store:', sqlErr);
+      markSqlUnavailable();
+      db = diskSnapshot;
+      if (!process.env.SESSION_SECRET?.trim() && !db.sessionSecret) {
+        db.sessionSecret = crypto.randomBytes(32).toString('hex');
+        saveDatabase();
+      }
     }
 
     storeLoaded = true;
@@ -1716,14 +1737,16 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.use('/api', async (_req, res, next) => {
+  app.use('/api', async (_req, _res, next) => {
     try {
       await ensureStoreLoaded();
-      next();
     } catch (err) {
-      console.error('Failed to initialize Cloud SQL store:', err);
-      res.status(503).json({ error: 'Database temporarily unavailable. Please try again shortly.' });
+      console.warn('Store init recovered with local fallback:', err);
+      markSqlUnavailable();
+      db = loadDatabase();
+      storeLoaded = true;
     }
+    next();
   });
 
   const isSafeImageSource = (val: unknown): val is string => {
@@ -2835,10 +2858,15 @@ async function startServer() {
         passwordHash: hashed.passwordHash,
         claimedAt: new Date().toISOString(),
       };
-      if (isSqlConfigured()) {
-        await saveStoreConfigToSql({ adminAuth: db.adminAuth });
-      }
       saveDatabase();
+      if (isSqlConfigured()) {
+        try {
+          await saveStoreConfigToSql({ adminAuth: db.adminAuth });
+        } catch (sqlErr) {
+          console.warn('[Store] SQL adminAuth save skipped:', sqlErr);
+          markSqlUnavailable();
+        }
+      }
       const token = createSessionToken();
       setAdminSessionCookie(req, res, token);
       res.json({ token });
@@ -4056,10 +4084,15 @@ async function startServer() {
         : Date.now();
     s.updatedAtMs = Math.max(Date.now(), incomingUpdatedAtMs);
     try {
-      if (isSqlConfigured()) {
-        await saveStoreConfigToSql({ settings: s });
-      }
       saveDatabase();
+      if (isSqlConfigured()) {
+        try {
+          await saveStoreConfigToSql({ settings: s });
+        } catch (sqlErr) {
+          console.warn('[Store] SQL settings save skipped; kept local store:', sqlErr);
+          markSqlUnavailable();
+        }
+      }
       res.json({ settings: s });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save settings' });

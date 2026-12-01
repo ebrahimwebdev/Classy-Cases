@@ -95,6 +95,10 @@ import {
   StorefrontMobileBottomBar,
 } from './StorefrontHeader';
 import { fetchPublicCategoriesFromFirestore } from '../services/categoryFirestore';
+import {
+  fetchPublicProductsFromFirestore,
+  fetchPublicStoreSettingsFromFirestore,
+} from '../services/catalogFirestore';
 import { loadCustomerProfile } from '../services/userAccountService';
 
 export interface PublicStoreSettings {
@@ -438,35 +442,96 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
     try {
       const res = await fetch('/api/storefront');
       const data = await res.json();
-      const nextSettings = data.settings || null;
+      const nextSettings: PublicStoreSettings | null = data.settings || null;
       const serverCategories: Category[] = Array.isArray(data.categories) ? data.categories : [];
+      const serverProducts: Product[] = Array.isArray(data.products) ? data.products : [];
+      const catalogModified = Boolean(data.catalogModified);
+      const settingsModified = Boolean(data.settingsModified);
+
       setSettings(nextSettings);
       setLogoImgFailed(false);
       setFailedCatImages({});
       setCategories(serverCategories);
       saveCachedStorefrontMeta(nextSettings, serverCategories);
-      syncWithServerCatalog(
-        (data.products || []) as Product[],
-        Boolean(data.catalogModified)
-      );
+      syncWithServerCatalog(serverProducts, catalogModified);
       setLoading(false);
 
-      // Only fall back to Firestore categories if the server returned no categories
-      if (serverCategories.length === 0) {
-        void fetchPublicCategoriesFromFirestore()
-          .then((firestoreCategories) => {
-            if (!Array.isArray(firestoreCategories) || firestoreCategories.length === 0) {
-              return;
+      void Promise.all([
+        fetchPublicProductsFromFirestore().catch(() => [] as Product[]),
+        fetchPublicStoreSettingsFromFirestore().catch(() => null),
+        fetchPublicCategoriesFromFirestore().catch(() => [] as Category[]),
+      ]).then(([firestoreProducts, firestoreSettings, firestoreCategories]) => {
+        let finalSettings = nextSettings;
+        let finalCategories = serverCategories;
+
+        if (firestoreSettings && (!settingsModified || !nextSettings)) {
+          finalSettings = {
+            ...(nextSettings || {}),
+            ...(firestoreSettings as Partial<PublicStoreSettings>),
+          } as PublicStoreSettings;
+          setSettings(finalSettings);
+        }
+
+        if (
+          Array.isArray(firestoreCategories) &&
+          firestoreCategories.length > 0 &&
+          (serverCategories.length === 0 || !catalogModified)
+        ) {
+          finalCategories = firestoreCategories;
+          setCategories(finalCategories);
+        }
+
+        if (firestoreSettings || finalCategories !== serverCategories) {
+          saveCachedStorefrontMeta(finalSettings, finalCategories);
+        }
+
+        if (Array.isArray(firestoreProducts) && firestoreProducts.length > 0) {
+          if (!catalogModified) {
+            syncWithServerCatalog(firestoreProducts, true);
+          } else {
+            const fsById = new Map(firestoreProducts.map((item) => [item.id, item]));
+            const needsImagePatch = serverProducts.some(
+              (srv) => !srv.image?.trim() && Boolean(fsById.get(srv.id)?.image?.trim())
+            );
+            if (needsImagePatch) {
+              const patched = serverProducts.map((srv) => {
+                const fsItem = fsById.get(srv.id);
+                if (!srv.image?.trim() && fsItem?.image?.trim()) {
+                  return {
+                    ...srv,
+                    image: fsItem.image,
+                    galleryImages: srv.galleryImages?.length ? srv.galleryImages : fsItem.galleryImages,
+                  };
+                }
+                return srv;
+              });
+              syncWithServerCatalog(patched, true);
             }
-            setCategories(firestoreCategories);
-            saveCachedStorefrontMeta(nextSettings, firestoreCategories);
-          })
-          .catch(() => {
-            // ignore transient Firestore read errors on storefront
-          });
-      }
+          }
+        }
+      });
     } catch {
-      setLoading(false);
+      void Promise.all([
+        fetchPublicProductsFromFirestore().catch(() => [] as Product[]),
+        fetchPublicStoreSettingsFromFirestore().catch(() => null),
+        fetchPublicCategoriesFromFirestore().catch(() => [] as Category[]),
+      ]).then(([firestoreProducts, firestoreSettings, firestoreCategories]) => {
+        if (firestoreSettings) {
+          const fallbackSettings = firestoreSettings as unknown as PublicStoreSettings;
+          setSettings(fallbackSettings);
+          if (Array.isArray(firestoreCategories) && firestoreCategories.length > 0) {
+            setCategories(firestoreCategories);
+            saveCachedStorefrontMeta(fallbackSettings, firestoreCategories);
+          }
+        } else if (Array.isArray(firestoreCategories) && firestoreCategories.length > 0) {
+          setCategories(firestoreCategories);
+        }
+        if (Array.isArray(firestoreProducts) && firestoreProducts.length > 0) {
+          syncWithServerCatalog(firestoreProducts, true);
+        }
+      }).finally(() => {
+        setLoading(false);
+      });
     } finally {
       setStorefrontLoaded(true);
     }

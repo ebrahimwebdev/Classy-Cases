@@ -87,7 +87,6 @@ export function CustomerAuthPanel({
     user,
     idToken,
     loading: authLoading,
-    signInWithGoogle,
     signInWithEmail,
     signUpWithEmail,
     sendPasswordReset,
@@ -244,20 +243,6 @@ export function CustomerAuthPanel({
     });
   }, [orders, searchQuery, statusFilter]);
 
-  async function handleGoogleAuth() {
-    setAuthError('');
-    setAuthNotice('');
-    setAuthSubmitting(true);
-    try {
-      await signInWithGoogle();
-      onAuthenticated?.();
-    } catch (err) {
-      setAuthError(formatFirebaseAuthError(err));
-    } finally {
-      setAuthSubmitting(false);
-    }
-  }
-
   async function handleEmailAuthSubmit(e: React.FormEvent) {
     e.preventDefault();
     setAuthError('');
@@ -342,46 +327,6 @@ export function CustomerAuthPanel({
             Create Account
           </button>
         </div>
-
-        {/* Google Sign-In Button */}
-        {authTab !== 'reset' && (
-          <>
-            <button
-              type="button"
-              disabled={authSubmitting}
-              onClick={handleGoogleAuth}
-              className="w-full py-2.5 px-4 rounded-xl bg-white border border-[#DFCFB0] hover:border-[#650108] text-sm font-semibold text-[#2B1416] inline-flex items-center justify-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60"
-            >
-              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  fill="#4285F4"
-                  d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.1.74-2.5 1.17-4.22 1.17-3.24 0-5.99-2.19-6.97-5.14H1.03v3.14C3.07 21.2 7.24 24 12 24Z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.03 14.02c-.25-.74-.39-1.54-.39-2.36 0-.82.14-1.62.39-2.36V6.16H1.03A11.96 11.96 0 0 0 0 11.66c0 1.93.46 3.75 1.03 5.5l4-3.14Z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 4.75c1.8 0 3.41.62 4.68 1.84l3.51-3.51C18.07 1.19 15.3 0 12 0 7.24 0 3.07 2.8 1.03 6.16l4 3.14C6.01 6.94 8.76 4.75 12 4.75Z"
-                />
-              </svg>
-              <span>Continue with Google</span>
-            </button>
-
-            <div className="relative flex items-center py-1">
-              <div className="flex-1 border-t border-[#DFCFB0]" />
-              <span className="px-3 text-[11px] font-medium uppercase tracking-wider text-[#8E6F70]">
-                or with email
-              </span>
-              <div className="flex-1 border-t border-[#DFCFB0]" />
-            </div>
-          </>
-        )}
 
         {authError && (
           <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium">

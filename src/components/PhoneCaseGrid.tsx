@@ -42,6 +42,7 @@ export function PhoneCaseCard({
             <img
               src={product.image}
               alt={product.title}
+              decoding="async"
               draggable={false}
               referrerPolicy="no-referrer"
               onError={() => setImageError(true)}

@@ -101,6 +101,7 @@ import {
   type PublicStoreSettingsPayload,
 } from '../services/storeSettingsFirestore';
 import { loadCustomerProfile } from '../services/userAccountService';
+import { readInitialStoreBootstrap } from '../utils/storeBootstrap';
 
 export type PublicStoreSettings = PublicStoreSettingsPayload;
 
@@ -297,10 +298,29 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
   }, [onOpenAdmin]);
 
   const initialMeta = useMemo(() => readCachedStorefrontMeta(), []);
+  const initialBootstrap = useMemo(() => readInitialStoreBootstrap(), []);
   const initialRoute = useMemo(() => parseStorefrontRoute(), []);
 
-  const [settings, setSettings] = useState<PublicStoreSettings | null>(initialMeta.settings);
-  const [categories, setCategories] = useState<Category[]>(initialMeta.categories);
+  const initialResolvedSettings = useMemo<PublicStoreSettings | null>(() => {
+    const boot = initialBootstrap?.settings || null;
+    const cached = initialMeta.settings || null;
+    if (boot && cached) {
+      const bootTs = boot.updatedAtMs || 0;
+      const cachedTs = cached.updatedAtMs || 0;
+      return cachedTs > bootTs ? cached : boot;
+    }
+    return boot || cached || null;
+  }, [initialBootstrap, initialMeta.settings]);
+
+  const initialResolvedCategories = useMemo<Category[]>(() => {
+    if (initialBootstrap?.categories && initialBootstrap.categories.length > 0) {
+      return initialBootstrap.categories;
+    }
+    return initialMeta.categories;
+  }, [initialBootstrap, initialMeta.categories]);
+
+  const [settings, setSettings] = useState<PublicStoreSettings | null>(initialResolvedSettings);
+  const [categories, setCategories] = useState<Category[]>(initialResolvedCategories);
   const {
     products: persistedProducts,
     hasCachedCatalog,
@@ -310,12 +330,16 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
     () => persistedProducts.map(normalizePhoneCaseProduct),
     [persistedProducts]
   );
-  const [loading, setLoading] = useState(() => !hasCachedCatalog);
-  const [storefrontLoaded, setStorefrontLoaded] = useState(false);
+  const [loading, setLoading] = useState(
+    () => !hasCachedCatalog && !(initialBootstrap?.products && initialBootstrap.products.length > 0)
+  );
+  const [storefrontLoaded, setStorefrontLoaded] = useState(() =>
+    Boolean(initialResolvedSettings || (initialBootstrap?.products && initialBootstrap.products.length > 0))
+  );
 
   const [selectedCategory, setSelectedCategory] = useState<string>(() => {
     if (initialRoute.view === 'shop') {
-      return findCategoryNameByKey(initialMeta.categories, initialRoute.categoryKey) || 'All';
+      return findCategoryNameByKey(initialResolvedCategories, initialRoute.categoryKey) || 'All';
     }
     return 'All';
   });
@@ -414,34 +438,25 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
   }, [customerUser, customerIdToken]);
 
   async function fetchStorefront() {
+    let resolvedServerSettings: PublicStoreSettings | null = null;
+    let resolvedServerCategories: Category[] = [];
+    let resolvedServerProducts: Product[] = [];
+    let serverCatalogModified = false;
+    let serverIsDefault = true;
+
     try {
-      const [apiResult, firestoreSettingsRes, firestoreCategoriesRes, firestoreProductsRes] =
-        await Promise.allSettled([
-          fetch('/api/storefront').then((r) => r.json()),
-          fetchPublicStoreSettingsFromFirestore(),
-          fetchPublicCategoriesFromFirestore(),
-          fetchPublicProductsFromFirestore(),
-        ]);
+      const apiRes = await fetch('/api/storefront', { cache: 'no-store' });
+      const data = apiRes.ok ? await apiRes.json().catch(() => ({})) : {};
 
-      const data =
-        apiResult.status === 'fulfilled' && apiResult.value && typeof apiResult.value === 'object'
-          ? apiResult.value
-          : {};
-      const serverSettings: PublicStoreSettings | null = data.settings || null;
-      const serverCategories: Category[] = Array.isArray(data.categories) ? data.categories : [];
-      const serverProducts: Product[] = Array.isArray(data.products) ? data.products : [];
-
-      const firestoreSettings =
-        firestoreSettingsRes.status === 'fulfilled' ? firestoreSettingsRes.value : null;
-      const firestoreCategories =
-        firestoreCategoriesRes.status === 'fulfilled' ? firestoreCategoriesRes.value : [];
-      const firestoreProducts =
-        firestoreProductsRes.status === 'fulfilled' ? firestoreProductsRes.value : [];
+      const serverSettings: PublicStoreSettings | null = data?.settings || null;
+      const serverCategories: Category[] = Array.isArray(data?.categories) ? data.categories : [];
+      const serverProducts: Product[] = Array.isArray(data?.products) ? data.products : [];
+      serverCatalogModified = Boolean(data?.catalogModified);
 
       const cachedMeta = readCachedStorefrontMeta();
       const cachedSettings = cachedMeta.settings;
 
-      const isServerUntouchedDefault =
+      serverIsDefault =
         !serverSettings ||
         (!serverSettings.updatedAtMs &&
           serverSettings.storeName === 'Classy Cases' &&
@@ -450,18 +465,11 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
           serverSettings.email === 'mdebrahim.contact@gmail.com');
 
       const candidates: Array<{ item: PublicStoreSettings; ts: number; rank: number }> = [];
-      if (firestoreSettings) {
-        candidates.push({
-          item: firestoreSettings,
-          ts: firestoreSettings.updatedAtMs || (isServerUntouchedDefault ? 1 : 0),
-          rank: 3,
-        });
-      }
       if (serverSettings) {
         candidates.push({
           item: serverSettings,
           ts: serverSettings.updatedAtMs || 0,
-          rank: isServerUntouchedDefault ? 0 : 2,
+          rank: serverIsDefault ? 0 : 2,
         });
       }
       if (cachedSettings && (cachedSettings.updatedAtMs || 0) > 0) {
@@ -472,46 +480,102 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
         });
       }
       candidates.sort((a, b) => (b.ts !== a.ts ? b.ts - a.ts : b.rank - a.rank));
-      const resolvedSettings = candidates[0]?.item || serverSettings || cachedSettings || null;
+      resolvedServerSettings = candidates[0]?.item || serverSettings || cachedSettings || null;
+      resolvedServerCategories =
+        serverCategories.length > 0 ? serverCategories : cachedMeta.categories;
+      resolvedServerProducts = serverProducts;
 
-      const resolvedCategories =
-        firestoreCategories.length > 0 &&
-        (serverCategories.length === 0 || candidates[0]?.item === firestoreSettings)
-          ? firestoreCategories
-          : serverCategories.length > 0
-            ? serverCategories
-            : cachedMeta.categories;
-
-      const maxServerProdTs = serverProducts.reduce(
-        (max, p) => Math.max(max, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
-        0
-      );
-      const maxRemoteProdTs = firestoreProducts.reduce(
-        (max, p) => Math.max(max, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
-        0
-      );
-      const useFirestoreProducts =
-        firestoreProducts.length > 0 &&
-        (serverProducts.length === 0 ||
-          maxRemoteProdTs > maxServerProdTs ||
-          (!data.catalogModified && !maxServerProdTs));
-
-      const resolvedProducts = useFirestoreProducts ? firestoreProducts : serverProducts;
-
-      setSettings(resolvedSettings);
-      setLogoImgFailed(false);
-      setFailedCatImages({});
-      setCategories(resolvedCategories);
-      saveCachedStorefrontMeta(resolvedSettings, resolvedCategories);
-      if (resolvedProducts.length > 0) {
-        syncWithServerCatalog(resolvedProducts, Boolean(data.catalogModified) || useFirestoreProducts);
+      if (resolvedServerSettings) {
+        setSettings(resolvedServerSettings);
+        setLogoImgFailed(false);
       }
-      setLoading(false);
+      if (resolvedServerCategories.length > 0) {
+        setFailedCatImages({});
+        setCategories(resolvedServerCategories);
+      }
+      saveCachedStorefrontMeta(resolvedServerSettings, resolvedServerCategories);
+      if (resolvedServerProducts.length > 0) {
+        syncWithServerCatalog(resolvedServerProducts, serverCatalogModified);
+      }
     } catch {
-      setLoading(false);
+      // Keep bootstrap/cached state if network fails
     } finally {
+      setLoading(false);
       setStorefrontLoaded(true);
     }
+
+    // Optional background Firestore check with strict 2.5s timeout so it never slows first load
+    void (async () => {
+      try {
+        const timeoutPromise = new Promise<null>((resolve) =>
+          window.setTimeout(() => resolve(null), 2500)
+        );
+        const remoteRes = await Promise.race([
+          Promise.allSettled([
+            fetchPublicStoreSettingsFromFirestore(),
+            fetchPublicCategoriesFromFirestore(),
+            fetchPublicProductsFromFirestore(),
+          ]),
+          timeoutPromise,
+        ]);
+        if (!remoteRes) return;
+
+        const [firestoreSettingsRes, firestoreCategoriesRes, firestoreProductsRes] = remoteRes;
+        const firestoreSettings =
+          firestoreSettingsRes.status === 'fulfilled' ? firestoreSettingsRes.value : null;
+        const firestoreCategories =
+          firestoreCategoriesRes.status === 'fulfilled' ? firestoreCategoriesRes.value : [];
+        const firestoreProducts =
+          firestoreProductsRes.status === 'fulfilled' ? firestoreProductsRes.value : [];
+
+        if (!firestoreSettings && firestoreCategories.length === 0 && firestoreProducts.length === 0) {
+          return;
+        }
+
+        const currentTs = resolvedServerSettings?.updatedAtMs || 0;
+        const remoteTs = firestoreSettings?.updatedAtMs || (serverIsDefault ? 1 : 0);
+        const shouldUseRemoteSettings = Boolean(firestoreSettings && remoteTs > currentTs);
+        const nextSettings = shouldUseRemoteSettings ? firestoreSettings : resolvedServerSettings;
+
+        const nextCategories =
+          firestoreCategories.length > 0 &&
+          (resolvedServerCategories.length === 0 || shouldUseRemoteSettings)
+            ? firestoreCategories
+            : resolvedServerCategories;
+
+        if (shouldUseRemoteSettings && nextSettings) {
+          setSettings(nextSettings);
+          setLogoImgFailed(false);
+        }
+        if (nextCategories.length > 0 && nextCategories !== resolvedServerCategories) {
+          setFailedCatImages({});
+          setCategories(nextCategories);
+        }
+        if (shouldUseRemoteSettings || nextCategories !== resolvedServerCategories) {
+          saveCachedStorefrontMeta(nextSettings, nextCategories);
+        }
+
+        const maxServerProdTs = resolvedServerProducts.reduce(
+          (max, p) => Math.max(max, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
+          0
+        );
+        const maxRemoteProdTs = firestoreProducts.reduce(
+          (max, p) => Math.max(max, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
+          0
+        );
+        const useFirestoreProducts =
+          firestoreProducts.length > 0 &&
+          (resolvedServerProducts.length === 0 ||
+            maxRemoteProdTs > maxServerProdTs ||
+            (!serverCatalogModified && !maxServerProdTs));
+
+        if (useFirestoreProducts) {
+          syncWithServerCatalog(firestoreProducts, true);
+        }
+      } catch {
+        // Non-fatal: server storefront already loaded immediately
+      }
+    })();
   }
 
   useEffect(() => {

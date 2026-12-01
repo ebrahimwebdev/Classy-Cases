@@ -5,6 +5,7 @@ import {
   Star,
 } from 'lucide-react';
 import { formatTaka } from '../models/phoneCase';
+import { readInitialStoreBootstrap } from '../utils/storeBootstrap';
 
 export interface StorefrontReviewItem {
   id: string;
@@ -107,10 +108,18 @@ export function CustomerReviewsCarousel({
   homeReviewsOnlyFiveStar,
   onSelectProduct,
 }: CustomerReviewsCarouselProps) {
-  const initialCached = useMemo(
-    () => readCachedReviews(homeReviewsOnlyFiveStar),
-    [homeReviewsOnlyFiveStar]
-  );
+  const initialCached = useMemo(() => {
+    const bootReviews = readInitialStoreBootstrap()?.reviews;
+    if (
+      bootReviews &&
+      Array.isArray(bootReviews.reviews) &&
+      (homeReviewsOnlyFiveStar === undefined ||
+        Boolean(bootReviews.onlyFiveStar) === Boolean(homeReviewsOnlyFiveStar))
+    ) {
+      return bootReviews;
+    }
+    return readCachedReviews(homeReviewsOnlyFiveStar);
+  }, [homeReviewsOnlyFiveStar]);
   const [payload, setPayload] = useState<StorefrontReviewsPayload | null>(initialCached);
   const [loading, setLoading] = useState(() => !initialCached);
   const [isDragging, setIsDragging] = useState(false);
@@ -124,7 +133,7 @@ export function CustomerReviewsCarousel({
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch('/api/reviews', { signal: controller.signal })
+    fetch('/api/reviews', { signal: controller.signal, cache: 'no-store' })
       .then(async (res) => {
         if (!res.ok) throw new Error('Failed to load reviews');
         return (await res.json()) as StorefrontReviewsPayload;

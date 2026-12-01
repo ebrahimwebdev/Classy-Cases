@@ -1808,32 +1808,24 @@ async function startServer() {
     }));
   }
 
-  // Public Storefront APIs
-  app.get('/api/storefront', (_req, res) => {
-    res.json({
-      settings: sanitizeSettingsForPublic(db.settings),
-      categories: db.categories.filter((c) => c.active !== false),
-      products: db.products.filter((p) => p.active !== false),
-      catalogModified: Boolean(db.catalogModified),
-    });
-  });
-
-  app.get('/api/hero-videos', (_req, res) => {
+  function buildPublicHeroVideosPayload() {
     const saved = db.settings.heroVideos;
     if (saved && Array.isArray(saved.slides) && saved.slides.length > 0) {
-      res.json({
-        slides: saved.slides,
+      return {
+        slides: saved.slides.filter((s) => s.active !== false),
         config: saved.config || {
           activeSlideId: saved.slides[0].id,
           autoAdvanceSeconds: 9,
         },
-      });
-      return;
+      };
     }
-    res.json({ slides: [], config: null });
-  });
+    return {
+      slides: [] as HeroVideoSlideConfig[],
+      config: saved?.config || null,
+    };
+  }
 
-  app.get('/api/reviews', (_req, res) => {
+  function buildPublicReviewsPayload() {
     const activeProducts = db.products.filter((p) => p.active !== false);
     const productMap = new Map(activeProducts.map((p) => [p.id, p]));
     const fallbackProduct = activeProducts[0];
@@ -1896,13 +1888,56 @@ async function startServer() {
     const averageRating = totalCount > 0 ? Number((sum / totalCount).toFixed(1)) : 5.0;
     const fiveStarCount = combined.filter((r) => r.rating >= 5).length;
 
-    res.json({
+    return {
       reviews: combined,
       averageRating,
       totalCount,
       fiveStarPercent: totalCount > 0 ? Math.round((fiveStarCount / totalCount) * 100) : 100,
       onlyFiveStar,
+    };
+  }
+
+  function buildPublicStorefrontBootstrap() {
+    return {
+      settings: sanitizeSettingsForPublic(db.settings),
+      categories: db.categories.filter((c) => c.active !== false),
+      products: db.products.filter((p) => p.active !== false),
+      catalogModified: Boolean(db.catalogModified),
+      heroVideos: buildPublicHeroVideosPayload(),
+      reviews: buildPublicReviewsPayload(),
+    };
+  }
+
+  // Public Storefront APIs
+  app.get('/api/storefront', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      settings: sanitizeSettingsForPublic(db.settings),
+      categories: db.categories.filter((c) => c.active !== false),
+      products: db.products.filter((p) => p.active !== false),
+      catalogModified: Boolean(db.catalogModified),
     });
+  });
+
+  app.get('/api/hero-videos', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const saved = db.settings.heroVideos;
+    if (saved && Array.isArray(saved.slides) && saved.slides.length > 0) {
+      res.json({
+        slides: saved.slides,
+        config: saved.config || {
+          activeSlideId: saved.slides[0].id,
+          autoAdvanceSeconds: 9,
+        },
+      });
+      return;
+    }
+    res.json({ slides: [], config: null });
+  });
+
+  app.get('/api/reviews', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(buildPublicReviewsPayload());
   });
 
   app.get('/api/products/:id/reviews', (req, res) => {
@@ -4410,6 +4445,7 @@ async function startServer() {
       config: sanitizedConfig,
       hiddenBuiltInVideos: db.settings.heroVideos?.hiddenBuiltInVideos || [],
     };
+    db.settings.updatedAtMs = Math.max(Date.now(), db.settings.updatedAtMs || 0);
 
     try {
       if (isSqlConfigured()) {
@@ -4815,6 +4851,48 @@ async function startServer() {
     }
   });
 
+  async function injectStorefrontBootstrapHtml(html: string): Promise<string> {
+    try {
+      await ensureStoreLoaded();
+      const bootstrap = buildPublicStorefrontBootstrap();
+      const serialized = JSON.stringify(bootstrap)
+        .replace(/</g, '\\u003c')
+        .replace(/>/g, '\\u003e')
+        .replace(/&/g, '\\u0026')
+        .replace(/\u2028/g, '\\u2028')
+        .replace(/\u2029/g, '\\u2029');
+      if (serialized.length <= 4_500_000 && html.includes('</head>')) {
+        return html.replace(
+          '</head>',
+          `<script>window.__CLASSY_STORE_BOOTSTRAP__=${serialized};</script>\n  </head>`
+        );
+      }
+    } catch {
+      // Fallback safely to normal client fetch
+    }
+    return html;
+  }
+
+  function isStorefrontHtmlNavigation(req: express.Request): boolean {
+    if (req.method !== 'GET') return false;
+    const accept = typeof req.headers.accept === 'string' ? req.headers.accept : '';
+    if (!accept.includes('text/html')) return false;
+    const reqPath = req.path || '/';
+    if (
+      reqPath === '/admin' ||
+      reqPath.startsWith('/admin/') ||
+      reqPath.startsWith('/api/') ||
+      reqPath.startsWith('/@') ||
+      reqPath.startsWith('/src/') ||
+      reqPath.startsWith('/node_modules/') ||
+      reqPath.startsWith('/assets/') ||
+      reqPath.startsWith('/media/')
+    ) {
+      return false;
+    }
+    return !/\.[a-z0-9]{1,8}$/i.test(reqPath);
+  }
+
   // Vite Dev Middleware or Static Production Build
   const distDir = path.resolve(process.cwd(), 'dist');
   const isProd =
@@ -4823,9 +4901,22 @@ async function startServer() {
       Boolean(process.env.K_SERVICE) &&
       fs.existsSync(path.join(distDir, 'index.html')));
   const serveStaticDist = () => {
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    const distIndexPath = path.join(distDir, 'index.html');
+    app.use(express.static(distDir, { index: false }));
+    app.get('*', async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      if (req.path === '/admin' || req.path.startsWith('/admin/')) {
+        res.sendFile(distIndexPath);
+        return;
+      }
+      try {
+        const rawHtml = fs.readFileSync(distIndexPath, 'utf-8');
+        const hydratedHtml = await injectStorefrontBootstrapHtml(rawHtml);
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.send(hydratedHtml);
+      } catch {
+        res.sendFile(distIndexPath);
+      }
     });
   };
 
@@ -4835,6 +4926,25 @@ async function startServer() {
       const vite = await createViteServer({
         server: { middlewareMode: true },
         appType: 'spa',
+      });
+      app.use(async (req, res, next) => {
+        if (!isStorefrontHtmlNavigation(req)) {
+          next();
+          return;
+        }
+        try {
+          const templatePath = path.resolve(process.cwd(), 'index.html');
+          const rawTemplate = fs.readFileSync(templatePath, 'utf-8');
+          const transformed = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
+          const hydratedHtml = await injectStorefrontBootstrapHtml(transformed);
+          res.status(200);
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(hydratedHtml);
+        } catch (err) {
+          vite.ssrFixStacktrace(err as Error);
+          next(err);
+        }
       });
       app.use(vite.middlewares);
     } catch (err) {

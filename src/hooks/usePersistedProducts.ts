@@ -7,6 +7,7 @@ import {
   saveStoredCatalog,
   subscribeToCatalogStorage,
 } from '../services/productStorage';
+import { readInitialStoreBootstrap } from '../utils/storeBootstrap';
 
 interface UsePersistedProductsOptions {
   /** When true, only active products are returned (used on the public storefront). */
@@ -17,21 +18,45 @@ function filterActive(list: Product[], activeOnly: boolean): Product[] {
   return activeOnly ? list.filter((p) => p.active !== false) : list;
 }
 
+function resolveInitialCatalog(activeOnly: boolean): {
+  products: Product[];
+  hasCached: boolean;
+} {
+  const stored = loadStoredProducts();
+  const storedComplete =
+    stored !== null && !(activeOnly && loadCatalogMeta().incompleteImages);
+  const bootstrap = readInitialStoreBootstrap();
+  const bootstrapProducts = Array.isArray(bootstrap?.products) ? bootstrap.products : [];
+
+  if (bootstrapProducts.length > 0) {
+    if (!storedComplete || bootstrap?.catalogModified || !hasLocalCatalogChanges()) {
+      return {
+        products: filterActive(bootstrapProducts, activeOnly),
+        hasCached: true,
+      };
+    }
+  }
+
+  if (storedComplete && stored) {
+    return {
+      products: filterActive(stored, activeOnly),
+      hasCached: true,
+    };
+  }
+
+  return { products: [], hasCached: false };
+}
+
 export function usePersistedProducts(options: UsePersistedProductsOptions = {}) {
   const { activeOnly = false } = options;
 
-  const [products, setProductsState] = useState<Product[]>(() => {
-    const stored = loadStoredProducts();
-    if (!stored) return [];
-    if (activeOnly && loadCatalogMeta().incompleteImages) return [];
-    return filterActive(stored, activeOnly);
-  });
+  const [products, setProductsState] = useState<Product[]>(
+    () => resolveInitialCatalog(activeOnly).products
+  );
 
-  const [hasCachedCatalog, setHasCachedCatalog] = useState<boolean>(() => {
-    const stored = loadStoredProducts();
-    if (stored === null) return false;
-    return activeOnly ? !loadCatalogMeta().incompleteImages : true;
-  });
+  const [hasCachedCatalog, setHasCachedCatalog] = useState<boolean>(
+    () => resolveInitialCatalog(activeOnly).hasCached
+  );
 
   useEffect(() => {
     return subscribeToCatalogStorage(() => {

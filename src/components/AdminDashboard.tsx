@@ -222,13 +222,14 @@ export function AdminDashboard({
     syncWithServerCatalog,
   } = usePersistedProducts({ activeOnly: false });
   const [categories, setCategories] = useState<Category[]>([]);
-  const [settings, setSettings] = useState<StoreSettings | null>(null);
+  const [settings, setSettings] = useState<StoreSettings | null>(() => loadCachedAdminSettings());
   const [subscribers, setSubscribers] = useState<Subscriber[]>([]);
   const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [reviews, setReviews] = useState<ProductReview[]>([]);
   const [savingHomeReviews, setSavingHomeReviews] = useState(false);
   const [dataLoading, setDataLoading] = useState(false);
+  const [overviewError, setOverviewError] = useState('');
 
   // Firebase Cloud Sync status for Settings, Products & Categories
   const [cloudSyncStatus, setCloudSyncStatus] = useState<
@@ -419,6 +420,7 @@ export function AdminDashboard({
 
   async function fetchOverview(token: string, options?: { markLocalChanges?: boolean }) {
     setDataLoading(true);
+    setOverviewError('');
     try {
       const res = await fetch('/api/admin/overview', {
         credentials: 'same-origin',
@@ -428,7 +430,14 @@ export function AdminDashboard({
         setAdminToken(null);
         return;
       }
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        setOverviewError(
+          (data && typeof data.error === 'string' && data.error) ||
+            `Failed to load store data (HTTP ${res.status}).`
+        );
+        return;
+      }
       setAnalytics(data.analytics);
       const serverOrders: Order[] = Array.isArray(data.orders) ? data.orders : [];
       setOrders(serverOrders);
@@ -451,8 +460,8 @@ export function AdminDashboard({
               Authorization: `Bearer ${token}`,
             },
             body: JSON.stringify({ products: storedProducts }),
-          });
-          if (syncRes.ok) {
+          }).catch(() => null);
+          if (syncRes?.ok) {
             const syncData = await syncRes.json().catch(() => ({}));
             effectiveProducts = syncData.products || storedProducts;
             persistProducts(effectiveProducts, true);
@@ -471,7 +480,7 @@ export function AdminDashboard({
       // 2) Resolve local + server Settings
       const serverSettings: StoreSettings | null = data.settings || null;
       const cachedSettings = loadCachedAdminSettings();
-      let effectiveSettings: StoreSettings | null = serverSettings;
+      let effectiveSettings: StoreSettings | null = serverSettings || cachedSettings;
 
       const serverIsDefault = areSettingsAtFactoryDefault(serverSettings);
       const cachedHasEdits = cachedSettings && !areSettingsAtFactoryDefault(cachedSettings);
@@ -504,6 +513,17 @@ export function AdminDashboard({
 
       const serverCategories: Category[] = Array.isArray(data.categories) ? data.categories : [];
       let mergedCategories = serverCategories;
+
+      // Apply server/cached state immediately so Settings & Store tabs never wait on Firebase
+      setCategories(mergedCategories);
+      if (effectiveSettings) {
+        setSettings(effectiveSettings);
+        syncStorefrontMetaCacheFromAdmin(effectiveSettings, mergedCategories);
+      }
+      setSubscribers(data.subscribers || []);
+      setCoupons(data.coupons || []);
+      setExpenses(data.expenses || []);
+      setReviews(data.reviews || []);
 
       // 3) Reconcile Categories, Settings, and Products with Firebase Firestore when Google Admin is connected
       if (auth.currentUser) {
@@ -649,14 +669,10 @@ export function AdminDashboard({
       }
 
       setCategories(mergedCategories);
-      setSettings(effectiveSettings);
       if (effectiveSettings) {
+        setSettings(effectiveSettings);
         syncStorefrontMetaCacheFromAdmin(effectiveSettings, mergedCategories);
       }
-      setSubscribers(data.subscribers || []);
-      setCoupons(data.coupons || []);
-      setExpenses(data.expenses || []);
-      setReviews(data.reviews || []);
 
       try {
         const custRes = await fetch('/api/admin/customers?status=registered&sortBy=newest&limit=25', {
@@ -672,6 +688,10 @@ export function AdminDashboard({
       } catch {
         // Non-fatal: Firestore stream still provides live registrations
       }
+    } catch (err) {
+      setOverviewError(
+        err instanceof Error ? err.message : 'Unable to reach store server while loading settings.'
+      );
     } finally {
       setDataLoading(false);
     }
@@ -1597,43 +1617,6 @@ export function AdminDashboard({
             </div>
           </div>
 
-          <div className="space-y-4">
-            <button
-              type="button"
-              onClick={handleGoogleAdminSignIn}
-              disabled={authSubmitting}
-              className="w-full py-2.5 px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors disabled:opacity-60 flex items-center justify-center gap-2.5 shadow-xs"
-            >
-              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  fill="#4285F4"
-                  d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                />
-              </svg>
-              <span>Continue with Google</span>
-            </button>
-
-            <div className="relative flex items-center py-1">
-              <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
-              <span className="shrink mx-3 text-[11px] font-medium text-slate-400 dark:text-slate-500 uppercase tracking-wider">
-                or use password
-              </span>
-              <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
-            </div>
-          </div>
-
           {needsSetup ? (
             <form onSubmit={handleSetupSubmit} className="space-y-4">
               <div>
@@ -2493,63 +2476,6 @@ export function AdminDashboard({
 
             <button
               type="button"
-              onClick={() => void handleManualCloudSync()}
-              disabled={cloudSyncStatus === 'syncing'}
-              title={
-                cloudSyncStatus === 'failed'
-                  ? cloudSyncError || 'Cloud sync failed — click to view details or retry'
-                  : cloudSyncStatus === 'synced'
-                    ? cloudLastSyncedAt
-                      ? `Cloud synced (${new Date(cloudLastSyncedAt).toLocaleTimeString()}) — click to sync again`
-                      : 'Cloud synced — click to sync again'
-                    : firebaseUser
-                      ? 'Sync all products, photos & settings to Firebase Cloud'
-                      : 'Connect Google Admin to save all products, photos & settings to Firebase Cloud'
-              }
-              className={`h-8 px-2.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
-                cloudSyncStatus === 'synced'
-                  ? 'border-emerald-200 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-500/25'
-                  : cloudSyncStatus === 'failed'
-                    ? 'border-rose-300 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-500/25'
-                    : cloudSyncStatus === 'syncing'
-                      ? 'border-indigo-200 dark:border-indigo-500/40 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
-                      : 'border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/25'
-              }`}
-            >
-              {cloudSyncStatus === 'syncing' ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  <span className="hidden sm:inline">Syncing…</span>
-                </>
-              ) : cloudSyncStatus === 'synced' ? (
-                <>
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden sm:inline">Cloud Synced</span>
-                </>
-              ) : cloudSyncStatus === 'failed' ? (
-                <>
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden sm:inline">Sync Failed</span>
-                </>
-              ) : cloudSyncStatus === 'pending' ? (
-                <>
-                  <CloudUpload className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden sm:inline">
-                    {firebaseUser ? 'Sync Pending' : 'Connect Cloud Sync'}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <CloudUpload className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden sm:inline">
-                    {firebaseUser ? 'Sync Cloud' : 'Connect Cloud Sync'}
-                  </span>
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
               onClick={onBackToStore}
               title="View Storefront"
               className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center hover:bg-indigo-100 dark:hover:bg-indigo-500/25"
@@ -2625,65 +2551,6 @@ export function AdminDashboard({
             </button>
           </div>
         </header>
-
-        {cloudSyncBannerOpen && cloudSyncError && (
-          <div className="bg-rose-50 dark:bg-rose-950/40 border-b border-rose-200 dark:border-rose-500/30 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex items-start gap-2.5 min-w-0 flex-1">
-              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
-              <div className="min-w-0">
-                <p className="font-semibold text-rose-900 dark:text-rose-200">
-                  Firebase Cloud Sync Issue
-                </p>
-                <p className="text-rose-700 dark:text-rose-300 break-words mt-0.5">
-                  {cloudSyncError}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              {cloudSyncError.includes('Authorized domains') &&
-                typeof window !== 'undefined' &&
-                window.location.hostname && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(window.location.hostname);
-                      setCopiedSyncDomain(true);
-                      window.setTimeout(() => setCopiedSyncDomain(false), 2000);
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-rose-300 dark:border-rose-500/40 bg-white dark:bg-slate-900 text-rose-800 dark:text-rose-200 font-medium hover:bg-rose-100 dark:hover:bg-rose-500/20 cursor-pointer"
-                  >
-                    {copiedSyncDomain ? (
-                      <>
-                        <Check className="w-3 h-3" />
-                        <span>Copied host</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3 h-3" />
-                        <span>Copy domain</span>
-                      </>
-                    )}
-                  </button>
-                )}
-              <button
-                type="button"
-                onClick={() => void handleManualCloudSync()}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600 text-white font-medium hover:bg-rose-700 cursor-pointer"
-              >
-                <RefreshCw className="w-3 h-3" />
-                <span>Retry Sync</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setCloudSyncBannerOpen(false)}
-                aria-label="Dismiss sync alert"
-                className="p-1 rounded-md text-rose-600 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-500/20 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
 
         {/* Mobile Quick Nav */}
         <div className="lg:hidden bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
@@ -2798,23 +2665,25 @@ export function AdminDashboard({
                   </div>
                 </div>
 
-                {/* Customer Overview (Live Firestore Users) */}
+                {/* Customer Overview (Live Store Customers) */}
                 <AdminCustomerOverviewSection
+                  customers={serverCustomers}
+                  loading={dataLoading}
+                  onRefresh={() => adminToken && void fetchOverview(adminToken)}
                   onOpenCustomers={() => {
                     setSelectedCustomerId(null);
                     setActiveSection('Customers');
                   }}
-                  onConnectGoogleAdmin={connectVerifiedGoogleAdmin}
                 />
 
-                {/* Recent Customer Activity (Live Firestore Registrations & Orders) */}
+                {/* Recent Customer Activity (Live Store Registrations & Orders) */}
                 <AdminRecentActivityPanel
                   events={mergedActivityEvents}
                   unreadIds={unreadActivityIds}
                   firebaseConnected={Boolean(firebaseUser)}
                   authLoading={firebaseAuthLoading}
                   loading={activityLoading}
-                  errorMessage={activityError}
+                  errorMessage={firebaseUser ? activityError : ''}
                   lastSyncedAt={activityLastSyncedAt}
                   onSelectEvent={handleSelectActivityEvent}
                   onMarkAllRead={handleMarkAllActivityRead}
@@ -4142,6 +4011,50 @@ export function AdminDashboard({
                 onOpenOrder={(ord) => setSelectedOrderId(ord.id)}
               />
             )}
+
+            {/* SETTINGS FALLBACK WHEN DATA IS STILL LOADING OR FAILED */}
+            {activeSection === 'Settings' && !settings && (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-3">
+                {dataLoading ? (
+                  <>
+                    <Loader2 className="w-7 h-7 animate-spin text-indigo-600 dark:text-indigo-400 mx-auto" />
+                    <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      Loading Store Settings…
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Fetching your store configuration from the server.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <AlertTriangle className="w-7 h-7 text-amber-500 mx-auto" />
+                    <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      Could not load store settings yet
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {overviewError || 'The server did not return store settings.'}
+                    </p>
+                    <div className="flex items-center justify-center gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => adminToken && void fetchOverview(adminToken)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>Reload Settings</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveSection('Dashboard')}
+                        className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        Back to Dashboard
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
           </div>
         </main>
       </div>
@@ -4170,7 +4083,7 @@ export function AdminDashboard({
         firebaseConnected={Boolean(firebaseUser)}
         authLoading={firebaseAuthLoading}
         loading={activityLoading}
-        errorMessage={activityError}
+        errorMessage={firebaseUser ? activityError : ''}
         lastSyncedAt={activityLastSyncedAt}
         onClose={() => setActivityDrawerOpen(false)}
         onSelectEvent={handleSelectActivityEvent}

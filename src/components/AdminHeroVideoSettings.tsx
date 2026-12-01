@@ -901,7 +901,7 @@ export function AdminHeroVideoSettings({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Hero Video Storage &amp; Firebase Firestore
+                Hero Video Storage
               </h2>
               <span
                 className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
@@ -913,35 +913,20 @@ export function AdminHeroVideoSettings({
                 }`}
               >
                 {hasFirestoreDocs
-                  ? 'Synced with Firestore'
+                  ? 'Synced with Cloud'
                   : hasServerDocs
                     ? 'Saved on Store Server'
                     : 'Using Default Templates'}
               </span>
             </div>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono">
-              DB: {firebaseConfig.firestoreDatabaseId}
-              {user?.email ? ` · Signed in: ${user.email}` : ''}
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+              Changes save directly to your store server and update the storefront hero banner.
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {!user ? (
-            <button
-              type="button"
-              onClick={handleConnectGoogle}
-              disabled={connectingGoogle}
-              className="px-3.5 py-2 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-500/25 inline-flex items-center gap-1.5 disabled:opacity-60"
-            >
-              {connectingGoogle ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <ShieldCheck className="w-3.5 h-3.5" />
-              )}
-              <span>Sign in with Google to Sync Firestore</span>
-            </button>
-          ) : (
+        {user && (
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={handleSyncAllSlidesToFirestore}
@@ -955,8 +940,8 @@ export function AdminHeroVideoSettings({
               )}
               <span>Sync All Slides to Firestore</span>
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {bannerMsg && (

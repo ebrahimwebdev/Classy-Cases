@@ -831,8 +831,8 @@ export function AdminInventoryCatalogViews({
           </div>
         </div>
 
-        {/* Firestore Storage Status & Sync Bar */}
-        {onSyncCategoriesToFirestore && (
+        {/* Firestore Storage Status & Sync Bar (only shown if Google Firebase session is active) */}
+        {onSyncCategoriesToFirestore && firebaseUser && (
           <div className="px-4 py-3 rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
             <div className="flex items-center gap-2.5 text-xs">
               <div

@@ -38,6 +38,14 @@ export function formatFirebaseAuthError(error: unknown): string {
     return `Google Sign-In blocked: "${host}" is not listed under Firebase Authentication → Authorized domains. Copy the domain below and add it there, or use Email & Password.`;
   }
 
+  if (
+    rawCode.includes('api-key-not-valid') ||
+    msg.includes('api-key-not-valid') ||
+    msg.includes('API_KEY_INVALID')
+  ) {
+    return `Firebase API key in firebase-applet-config.json is invalid or revoked (${rawCode || 'auth/api-key-not-valid'}). Update "apiKey" from Firebase Console → Project Settings → Your apps (Web app config) to enable Google Cloud Sync.`;
+  }
+
   switch (rawCode) {
     case 'auth/invalid-email':
       return 'Please enter a valid email address.';
@@ -79,7 +87,7 @@ export function formatFirebaseAuthError(error: unknown): string {
         .trim();
       if (!stripped || stripped.toLowerCase() === 'error') {
         return rawCode
-          ? `Google Sign-In failed (${rawCode}). Check browser popups and Firebase Authorized domains.`
+          ? `Google Sign-In failed (${rawCode}). Please check Firebase configuration and browser popups.`
           : 'Google Sign-In could not be completed. Please try again.';
       }
       return rawCode && !stripped.includes(rawCode) ? `${stripped} (${rawCode})` : stripped;

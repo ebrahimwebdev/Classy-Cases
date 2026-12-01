@@ -1,12 +1,12 @@
 {
-  "projectId": "winged-ether-9k4jk",
-  "appId": "1:311380880735:web:c4a350b9c20f82300a1aea",
-  "apiKey": "AIzaSyAbkkkYl2ZQ671Y96wsp6mq6L3QzwSPDVg",
-  "authDomain": "winged-ether-9k4jk.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-classycases-28c61daf-a7f5-4be6-a01e-bb47cda6a591",
-  "storageBucket": "winged-ether-9k4jk.firebasestorage.app",
-  "messagingSenderId": "311380880735",
+  "projectId": "classy-cases",
+  "appId": "1:130476084683:web:fd732b86896bec98913a4e",
+  "apiKey": "AIzaSyD45GF20jMNMYkag5pfl6Y7WeucveJAvGg",
+  "authDomain": "classy-cases.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-classycases-53d4ec27-b8aa-49b6-8aad-a7c07d3759a5",
+  "storageBucket": "classy-cases.firebasestorage.app",
+  "messagingSenderId": "130476084683",
   "measurementId": "",
-  "oAuthClientId": "311380880735-ael3j6in7bno610hq2tnjommc8pgk0ba.apps.googleusercontent.com",
+  "oAuthClientId": "130476084683-kecar8t10ae9je7rhvbber741og7qk5t.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

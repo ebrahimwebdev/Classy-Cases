@@ -8,6 +8,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Cloud,
   CloudUpload,
@@ -204,6 +205,7 @@ export function AdminInventoryCatalogViews({
   const [draggedCatId, setDraggedCatId] = useState<string | null>(null);
   const [dropTargetCatId, setDropTargetCatId] = useState<string | null>(null);
   const [dropPosition, setDropPosition] = useState<'before' | 'after' | null>(null);
+  const [expandedCategoryIds, setExpandedCategoryIds] = useState<Set<string>>(() => new Set());
 
   // Assign products to category/sub-category modal
   const [assignModalCategory, setAssignModalCategory] = useState<Category | null>(null);
@@ -459,6 +461,20 @@ export function AdminInventoryCatalogViews({
       } else {
         await onCreateCategory(payload);
       }
+      if (catParentId) {
+        setExpandedCategoryIds((prev) => {
+          const next = new Set(prev);
+          const byId = new Map(categories.map((c) => [c.id, c]));
+          let cursorId: string | undefined = catParentId;
+          const visited = new Set<string>();
+          while (cursorId && !visited.has(cursorId)) {
+            visited.add(cursorId);
+            next.add(cursorId);
+            cursorId = byId.get(cursorId)?.parentId;
+          }
+          return next;
+        });
+      }
       setCategoryModalOpen(false);
     } catch (err) {
       setCatModalError(
@@ -604,6 +620,15 @@ export function AdminInventoryCatalogViews({
       direction === -1 ? 'before' : 'after'
     );
     await commitCategoryReorder(nextList);
+  }
+
+  function toggleCategoryExpanded(categoryId: string) {
+    setExpandedCategoryIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(categoryId)) next.delete(categoryId);
+      else next.add(categoryId);
+      return next;
+    });
   }
 
   function openAssignProductsModal(cat: Category) {
@@ -884,20 +909,72 @@ export function AdminInventoryCatalogViews({
           </div>
         )}
 
+        {(() => {
+          const childrenCountMap = new Map<string, number>();
+          for (const c of categories) {
+            const pKey = getEffectiveParentKey(c);
+            if (pKey) {
+              childrenCountMap.set(pKey, (childrenCountMap.get(pKey) || 0) + 1);
+            }
+          }
+          const parentIdsWithChildren = Array.from(childrenCountMap.keys());
+          const allExpanded =
+            parentIdsWithChildren.length > 0 &&
+            parentIdsWithChildren.every((id) => expandedCategoryIds.has(id));
+          const byIdMap = new Map(categories.map((c) => [c.id, c]));
+          const hierarchical = buildHierarchicalCategories(categories);
+          const visibleHierarchical = hierarchical.filter(({ category: cat }) => {
+            let parentId = getEffectiveParentKey(cat);
+            const visited = new Set<string>([cat.id]);
+            while (parentId && !visited.has(parentId)) {
+              visited.add(parentId);
+              if (!expandedCategoryIds.has(parentId)) return false;
+              const parentCat = byIdMap.get(parentId);
+              parentId = parentCat ? getEffectiveParentKey(parentCat) : '';
+            }
+            return true;
+          });
+
+          return (
         <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden">
           <div className="px-6 pt-5 pb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">Categories</h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                Drag <span className="font-semibold">⋮⋮</span> or use ↑↓ arrows to reorder brands &amp; sub-categories. Click <span className="font-semibold">+ Products</span> on any row to add products.
+                Click a category&rsquo;s arrow or sub-category badge to expand or fold sub-categories. Drag <span className="font-semibold">⋮⋮</span> or use ↑↓ arrows to reorder.
               </p>
             </div>
-            {reorderingCats && (
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                Saving order...
-              </span>
-            )}
+            <div className="flex items-center gap-2.5">
+              {parentIdsWithChildren.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExpandedCategoryIds(
+                      allExpanded ? new Set() : new Set(parentIdsWithChildren)
+                    );
+                  }}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  {allExpanded ? (
+                    <>
+                      <ChevronUp className="w-3.5 h-3.5" />
+                      <span>Collapse All</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="w-3.5 h-3.5" />
+                      <span>Expand All</span>
+                    </>
+                  )}
+                </button>
+              )}
+              {reorderingCats && (
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Saving order...
+                </span>
+              )}
+            </div>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full min-w-[740px] text-left">
@@ -916,9 +993,10 @@ export function AdminInventoryCatalogViews({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                {(() => {
-                  const hierarchical = buildHierarchicalCategories(categories);
-                  return hierarchical.map(({ category: cat, depth, parentName }) => {
+                {visibleHierarchical.map(({ category: cat, depth, parentName }) => {
+                    const childCount = childrenCountMap.get(cat.id) || 0;
+                    const hasChildren = childCount > 0;
+                    const isExpanded = expandedCategoryIds.has(cat.id);
                     const treeNames = getCategoryAndDescendantNames(categories, cat.name);
                     const count = products.filter(
                       (p) =>
@@ -1047,12 +1125,56 @@ export function AdminInventoryCatalogViews({
                             {depth > 0 && (
                               <CornerDownRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
                             )}
+                            {hasChildren ? (
+                              <button
+                                type="button"
+                                onClick={() => toggleCategoryExpanded(cat.id)}
+                                aria-expanded={isExpanded}
+                                aria-label={`${isExpanded ? 'Collapse' : 'Expand'} ${cat.name} sub-categories`}
+                                title={isExpanded ? 'Fold sub-categories' : 'Show sub-categories'}
+                                className="p-1 rounded-md text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 transition-colors cursor-pointer shrink-0"
+                              >
+                                {isExpanded ? (
+                                  <ChevronDown className="w-4 h-4" />
+                                ) : (
+                                  <ChevronRight className="w-4 h-4" />
+                                )}
+                              </button>
+                            ) : depth === 0 && parentIdsWithChildren.length > 0 ? (
+                              <span className="w-6 shrink-0" aria-hidden="true" />
+                            ) : null}
                             <CategoryBrandBadge category={cat} />
                             <div className="min-w-0">
                               <div className="flex items-center gap-2 flex-wrap">
-                                <span className="text-[13px] font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                <span
+                                  onClick={hasChildren ? () => toggleCategoryExpanded(cat.id) : undefined}
+                                  className={`text-[13px] font-semibold text-slate-900 dark:text-slate-100 truncate ${
+                                    hasChildren ? 'cursor-pointer hover:text-indigo-600 dark:hover:text-indigo-400' : ''
+                                  }`}
+                                >
                                   {cat.name}
                                 </span>
+                                {hasChildren && (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleCategoryExpanded(cat.id)}
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                                      isExpanded
+                                        ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
+                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 hover:text-indigo-600 dark:hover:text-indigo-300'
+                                    }`}
+                                    title={isExpanded ? 'Fold sub-categories' : 'Expand sub-categories'}
+                                  >
+                                    <span>
+                                      {childCount} sub-{childCount === 1 ? 'category' : 'categories'}
+                                    </span>
+                                    {isExpanded ? (
+                                      <ChevronDown className="w-3 h-3" />
+                                    ) : (
+                                      <ChevronRight className="w-3 h-3" />
+                                    )}
+                                  </button>
+                                )}
                                 {depth > 0 && (
                                   <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-medium">
                                     Sub-category
@@ -1200,8 +1322,7 @@ export function AdminInventoryCatalogViews({
                         </td>
                       </tr>
                     );
-                  });
-                })()}
+                  })}
                 {categories.length === 0 && (
                   <tr>
                     <td colSpan={6} className="py-10 text-center text-xs text-slate-400 dark:text-slate-500">
@@ -1213,6 +1334,8 @@ export function AdminInventoryCatalogViews({
             </table>
           </div>
         </div>
+          );
+        })()}
 
         {/* New / Edit Category Modal */}
         {categoryModalOpen && (

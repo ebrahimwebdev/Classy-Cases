@@ -1197,6 +1197,12 @@ function isSameOriginMutation(req: Request): boolean {
   }
 }
 
+const BOOTSTRAPPED_ADMIN_EMAILS = new Set([
+  'ibrahimzadran.info@gmail.com',
+  'mdebrahim.contact@gmail.com',
+  'official.fashionlife@gmail.com',
+]);
+
 async function requireAdmin(req: Request, res: Response, next: NextFunction): Promise<void> {
   const bearerToken = extractBearerToken(req);
   if (bearerToken) {
@@ -1207,8 +1213,13 @@ async function requireAdmin(req: Request, res: Response, next: NextFunction): Pr
     if (bearerToken.split('.').length === 3) {
       try {
         const decoded = await adminAuth.verifyIdToken(bearerToken);
+        const email = (decoded.email || '').trim().toLowerCase();
+        const isVerifiedBootstrappedAdmin = Boolean(
+          decoded.email_verified && email && BOOTSTRAPPED_ADMIN_EMAILS.has(email)
+        );
         const existingUser = isSqlConfigured() ? await getUserByUid(decoded.uid) : null;
         if (
+          isVerifiedBootstrappedAdmin ||
           existingUser?.role === 'admin' ||
           (db.adminOwnerUid && db.adminOwnerUid === decoded.uid)
         ) {
@@ -1236,6 +1247,14 @@ async function requireAdmin(req: Request, res: Response, next: NextFunction): Pr
 }
 
 function sanitizeSettingsForPublic(settings: StoreSettings) {
+  const sc = settings.storefrontConfig;
+  const shopPageColumns = ([2, 3, 4, 5].includes(Number(sc?.shopPageColumns))
+    ? Number(sc?.shopPageColumns)
+    : 5) as 2 | 3 | 4 | 5;
+  const homeCustomization = mergeHomeCustomization(sc?.homeCustomization);
+  const reviewsEnabled = sc?.reviewsEnabled !== false;
+  const homeReviewsOnlyFiveStar = sc?.homeReviewsOnlyFiveStar !== false;
+
   return {
     storeName: settings.storeName,
     tagline: settings.tagline,
@@ -1250,12 +1269,39 @@ function sanitizeSettingsForPublic(settings: StoreSettings) {
     shippingInsideDhaka: settings.shippingInsideDhaka,
     shippingOutsideDhaka: settings.shippingOutsideDhaka,
     freeShippingThreshold: settings.freeShippingThreshold,
-    reviewsEnabled: settings.storefrontConfig?.reviewsEnabled !== false,
-    homeReviewsOnlyFiveStar: settings.storefrontConfig?.homeReviewsOnlyFiveStar !== false,
-    homeCustomization: mergeHomeCustomization(settings.storefrontConfig?.homeCustomization),
-    shopPageColumns: ([2, 3, 4, 5].includes(Number(settings.storefrontConfig?.shopPageColumns))
-      ? Number(settings.storefrontConfig?.shopPageColumns)
-      : 5) as 2 | 3 | 4 | 5,
+    seoTitle: settings.seoTitle || '',
+    seoDescription: settings.seoDescription || '',
+    updatedAtMs: typeof settings.updatedAtMs === 'number' ? settings.updatedAtMs : undefined,
+    reviewsEnabled,
+    homeReviewsOnlyFiveStar,
+    homeCustomization,
+    shopPageColumns,
+    storefrontConfig: {
+      shopPageColumns,
+      showOutOfStock: sc?.showOutOfStock !== false,
+      showStockBadgeOnProduct: sc?.showStockBadgeOnProduct !== false,
+      showRelatedProducts: sc?.showRelatedProducts !== false,
+      checkoutRequireEmail: Boolean(sc?.checkoutRequireEmail),
+      checkoutNoteEnabled: sc?.checkoutNoteEnabled !== false,
+      thankYouHeadline: sc?.thankYouHeadline || 'Thank you for your order!',
+      thankYouMessage: sc?.thankYouMessage || '',
+      reviewsEnabled,
+      reviewsAutoApprove: sc?.reviewsAutoApprove !== false,
+      homeReviewsOnlyFiveStar,
+      homeCustomization,
+      sizeGuideTitle: sc?.sizeGuideTitle || 'Phone Model & Case Fit Guide',
+      sizeGuideNotes: sc?.sizeGuideNotes || '',
+      offerPageTitle: sc?.offerPageTitle || 'Flash Deals & Combo Offers',
+      offerPageBannerText: sc?.offerPageBannerText || '',
+      popupOfferEnabled: Boolean(sc?.popupOfferEnabled),
+      popupOfferHeadline: sc?.popupOfferHeadline || '',
+      popupOfferCode: sc?.popupOfferCode || '',
+    },
+    marketingSettings: {
+      metaPixelId: settings.marketingSettings?.metaPixelId || '',
+      gtmId: settings.marketingSettings?.gtmId || '',
+      tiktokPixelId: settings.marketingSettings?.tiktokPixelId || '',
+    },
     headerConfig: mergeHeaderConfig(settings.headerConfig),
     footerConfig: mergeFooterConfig(settings.footerConfig, {
       storeName: settings.storeName,
@@ -2812,13 +2858,18 @@ async function startServer() {
     try {
       const decoded = await adminAuth.verifyIdToken(idToken);
       const email = (decoded.email || '').trim().toLowerCase();
+      const isVerifiedBootstrappedAdmin = Boolean(
+        decoded.email_verified && email && BOOTSTRAPPED_ADMIN_EMAILS.has(email)
+      );
       const existingUser = isSqlConfigured() ? await getUserByUid(decoded.uid) : null;
       const storeOwnerEmail = (db.settings.email || '').trim().toLowerCase();
 
       const isAuthorized =
+        isVerifiedBootstrappedAdmin ||
         existingUser?.role === 'admin' ||
         (db.adminOwnerUid && db.adminOwnerUid === decoded.uid) ||
-        (!db.adminOwnerUid && (!db.adminAuth || (email && storeOwnerEmail && email === storeOwnerEmail)));
+        (!db.adminOwnerUid &&
+          (!db.adminAuth || (email && storeOwnerEmail && email === storeOwnerEmail)));
 
       if (!isAuthorized) {
         res.status(403).json({
@@ -2928,6 +2979,10 @@ async function startServer() {
           image: safeImg,
           galleryImages: safeGallery,
           brandModels: Array.isArray(item.brandModels) && item.brandModels.length > 0 ? item.brandModels.map(String) : ['Standard Fit'],
+          updatedAtMs:
+            typeof item.updatedAtMs === 'number' && Number.isFinite(item.updatedAtMs)
+              ? item.updatedAtMs
+              : Date.now(),
         };
       });
 
@@ -3071,6 +3126,7 @@ async function startServer() {
       active: typeof active === 'boolean' ? active : true,
       featured: Boolean(featured),
       createdAt: new Date().toISOString(),
+      updatedAtMs: Date.now(),
     };
     try {
       if (isSqlConfigured()) {
@@ -3205,6 +3261,7 @@ async function startServer() {
     }
     if (typeof active === 'boolean') product.active = active;
     if (typeof featured === 'boolean') product.featured = featured;
+    product.updatedAtMs = Date.now();
 
     try {
       if (isSqlConfigured()) {
@@ -3798,15 +3855,20 @@ async function startServer() {
   app.put('/api/admin/settings', requireAdmin, async (req, res) => {
     const body = req.body || {};
     const s = db.settings;
-    const isSafeBrandAsset = (val: unknown): val is string =>
-      typeof val === 'string' &&
-      (val.trim() === '' ||
-        val.trim().startsWith('/src/assets/') ||
-        val.trim().startsWith('/assets/') ||
-        val.trim().startsWith('https://') ||
-        /^data:image\/(png|jpeg|jpg|webp|gif|avif|bmp|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/=]+$/i.test(
-          val.trim()
-        ));
+    const isSafeBrandAsset = (val: unknown): val is string => {
+      if (typeof val !== 'string') return false;
+      const trimmed = val.trim();
+      return (
+        trimmed === '' ||
+        trimmed.startsWith('/src/assets/') ||
+        trimmed.startsWith('/assets/') ||
+        trimmed.startsWith('/media/') ||
+        /^https?:\/\//i.test(trimmed) ||
+        /^data:image\/(png|jpeg|jpg|pjpeg|webp|gif|avif|bmp|x-icon|vnd\.microsoft\.icon)(?:;charset=[^;]+)?;base64,[A-Za-z0-9+/=\s]+$/i.test(
+          trimmed
+        )
+      );
+    };
 
     if (typeof body.storeName === 'string' && body.storeName.trim()) s.storeName = body.storeName.trim();
     if (typeof body.tagline === 'string') s.tagline = body.tagline.trim();
@@ -3988,6 +4050,11 @@ async function startServer() {
         supportAccessEnabled: Boolean(sys.supportAccessEnabled),
       };
     }
+    const incomingUpdatedAtMs =
+      typeof body.updatedAtMs === 'number' && Number.isFinite(body.updatedAtMs) && body.updatedAtMs > 0
+        ? body.updatedAtMs
+        : Date.now();
+    s.updatedAtMs = Math.max(Date.now(), incomingUpdatedAtMs);
     try {
       if (isSqlConfigured()) {
         await saveStoreConfigToSql({ settings: s });

@@ -8,12 +8,14 @@ import {
   Barcode,
   Bell,
   Box,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   ClipboardList,
   Clock,
   CloudUpload,
+  Copy,
   CreditCard,
   DollarSign,
   Eye,
@@ -88,7 +90,7 @@ import {
   AdminRecentActivityPanel,
 } from './AdminRecentActivityPanel';
 import { AdminSettings, type SettingsTab } from './AdminSettings';
-import { useFirebaseAuth } from '../context/FirebaseAuthContext';
+import { formatFirebaseAuthError, useFirebaseAuth } from '../context/FirebaseAuthContext';
 import { usePersistedProducts } from '../hooks/usePersistedProducts';
 import { auth } from '../lib/firebase';
 import {
@@ -106,7 +108,23 @@ import {
   syncCustomerOrdersBatchToFirestoreAsAdmin,
   syncOrderToFirestoreAsAdmin,
 } from '../services/orderFirestore';
+import {
+  deleteProductFromFirestore,
+  fetchAdminProductsFromFirestore,
+  saveProductToFirestore,
+  syncProductsToFirestore,
+} from '../services/productFirestore';
 import { hasLocalCatalogChanges, loadStoredProducts } from '../services/productStorage';
+import {
+  areSettingsAtFactoryDefault,
+  fetchAdminStoreSettingsFromFirestore,
+  hasPendingSettingsSync,
+  loadCachedAdminSettings,
+  mergeCloudDocsIntoStoreSettings,
+  saveCachedAdminSettings,
+  saveStoreSettingsToFirestore,
+  setPendingSettingsSync,
+} from '../services/storeSettingsFirestore';
 
 type AdminSection =
   | 'Dashboard'
@@ -212,6 +230,15 @@ export function AdminDashboard({
   const [savingHomeReviews, setSavingHomeReviews] = useState(false);
   const [dataLoading, setDataLoading] = useState(false);
 
+  // Firebase Cloud Sync status for Settings, Products & Categories
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<
+    'idle' | 'syncing' | 'synced' | 'needs_google' | 'pending' | 'failed'
+  >(() => (hasPendingSettingsSync() || hasLocalCatalogChanges() ? 'pending' : 'needs_google'));
+  const [cloudSyncError, setCloudSyncError] = useState('');
+  const [cloudLastSyncedAt, setCloudLastSyncedAt] = useState<string | null>(null);
+  const [cloudSyncBannerOpen, setCloudSyncBannerOpen] = useState(false);
+  const [copiedSyncDomain, setCopiedSyncDomain] = useState(false);
+
   // Interactive Dashboard filters
   const [hourlyMode, setHourlyMode] = useState<'Combined' | 'Today' | 'Yesterday'>('Combined');
   const [globalSearch, setGlobalSearch] = useState('');
@@ -311,6 +338,85 @@ export function AdminDashboard({
     };
   }, []);
 
+  function syncStorefrontMetaCacheFromAdmin(nextSettings: StoreSettings, nextCategories: Category[]) {
+    if (typeof window === 'undefined') return;
+    try {
+      const publicPayload = {
+        storeName: nextSettings.storeName,
+        tagline: nextSettings.tagline,
+        logoUrl: nextSettings.logoUrl || '',
+        faviconUrl: nextSettings.faviconUrl || '',
+        orderPrefix: nextSettings.orderPrefix,
+        takePreOrders: nextSettings.takePreOrders,
+        phone: nextSettings.phone,
+        email: nextSettings.email,
+        address: nextSettings.address,
+        openingHours: nextSettings.openingHours,
+        shippingInsideDhaka: nextSettings.shippingInsideDhaka,
+        shippingOutsideDhaka: nextSettings.shippingOutsideDhaka,
+        freeShippingThreshold: nextSettings.freeShippingThreshold,
+        seoTitle: nextSettings.seoTitle || '',
+        seoDescription: nextSettings.seoDescription || '',
+        reviewsEnabled: nextSettings.storefrontConfig?.reviewsEnabled !== false,
+        homeReviewsOnlyFiveStar: nextSettings.storefrontConfig?.homeReviewsOnlyFiveStar !== false,
+        homeCustomization: nextSettings.storefrontConfig?.homeCustomization,
+        shopPageColumns: nextSettings.storefrontConfig?.shopPageColumns ?? 5,
+        storefrontConfig: nextSettings.storefrontConfig,
+        headerConfig: nextSettings.headerConfig,
+        footerConfig: nextSettings.footerConfig,
+        marketingSettings: nextSettings.marketingSettings,
+        paymentGateways: {
+          bkash: {
+            enabled: nextSettings.paymentGateways.bkash.enabled,
+            mode: nextSettings.paymentGateways.bkash.mode,
+            logoUrl: nextSettings.paymentGateways.bkash.logoUrl || '',
+          },
+          nagad: {
+            enabled: nextSettings.paymentGateways.nagad.enabled,
+            mode: nextSettings.paymentGateways.nagad.mode,
+            logoUrl: nextSettings.paymentGateways.nagad.logoUrl || '',
+          },
+          card: {
+            enabled: nextSettings.paymentGateways.card.enabled,
+            provider: nextSettings.paymentGateways.card.provider,
+            mode: nextSettings.paymentGateways.card.mode,
+            logoUrl: nextSettings.paymentGateways.card.logoUrl || '',
+          },
+          cod: {
+            enabled: nextSettings.paymentGateways.cod.enabled,
+            logoUrl: nextSettings.paymentGateways.cod.logoUrl || '',
+          },
+        },
+        updatedAtMs: nextSettings.updatedAtMs,
+      };
+      window.localStorage.setItem(
+        'classy_cases_storefront_meta_v1',
+        JSON.stringify({
+          settings: publicPayload,
+          categories: nextCategories.filter((c) => c.active !== false),
+        })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  function formatCloudSyncError(err: unknown): string {
+    const raw = err instanceof Error ? err.message : String(err || 'Cloud sync failed.');
+    if (raw.includes('Missing or insufficient permissions') || raw.includes('permission-denied')) {
+      return 'Firestore rejected the write (permission-denied). Publish the updated firestore.rules in Firebase Console → Firestore → Rules and verify your Google admin email.';
+    }
+    if (raw.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(raw) as { error?: string };
+        if (parsed.error) return formatCloudSyncError(parsed.error);
+      } catch {
+        // fallback to auth formatter
+      }
+    }
+    return formatFirebaseAuthError(err);
+  }
+
   async function fetchOverview(token: string, options?: { markLocalChanges?: boolean }) {
     setDataLoading(true);
     try {
@@ -329,10 +435,13 @@ export function AdminDashboard({
       if (auth.currentUser && serverOrders.length > 0) {
         void syncCustomerOrdersBatchToFirestoreAsAdmin(serverOrders).catch(() => {});
       }
+
+      // 1) Resolve local + server Products
       const serverProducts: Product[] = data.products || [];
+      let effectiveProducts: Product[] = serverProducts;
       if (!data.catalogModified && hasLocalCatalogChanges()) {
         const storedProducts = loadStoredProducts();
-        if (storedProducts) {
+        if (storedProducts && storedProducts.length > 0) {
           const syncRes = await fetch('/api/admin/products/sync', {
             method: 'POST',
             credentials: 'same-origin',
@@ -345,7 +454,8 @@ export function AdminDashboard({
           });
           if (syncRes.ok) {
             const syncData = await syncRes.json().catch(() => ({}));
-            persistProducts(syncData.products || storedProducts, true);
+            effectiveProducts = syncData.products || storedProducts;
+            persistProducts(effectiveProducts, true);
           } else {
             syncWithServerCatalog(serverProducts, false);
           }
@@ -357,17 +467,143 @@ export function AdminDashboard({
       } else {
         syncWithServerCatalog(serverProducts, Boolean(data.catalogModified));
       }
+
+      // 2) Resolve local + server Settings
+      const serverSettings: StoreSettings | null = data.settings || null;
+      const cachedSettings = loadCachedAdminSettings();
+      let effectiveSettings: StoreSettings | null = serverSettings;
+
+      const serverIsDefault = areSettingsAtFactoryDefault(serverSettings);
+      const cachedHasEdits = cachedSettings && !areSettingsAtFactoryDefault(cachedSettings);
+      if (
+        cachedSettings &&
+        (hasPendingSettingsSync() ||
+          (serverIsDefault && cachedHasEdits) ||
+          ((cachedSettings.updatedAtMs || 0) > (serverSettings?.updatedAtMs || 0) &&
+            (cachedSettings.updatedAtMs || 0) > 0))
+      ) {
+        const restoreRes = await fetch('/api/admin/settings', {
+          method: 'PUT',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(cachedSettings),
+        }).catch(() => null);
+        if (restoreRes?.ok) {
+          const restoreData = await restoreRes.json().catch(() => ({}));
+          effectiveSettings = restoreData.settings || cachedSettings;
+        } else {
+          effectiveSettings = cachedSettings;
+        }
+      } else if (serverSettings && !serverIsDefault) {
+        saveCachedAdminSettings(serverSettings);
+      }
+
       const serverCategories: Category[] = Array.isArray(data.categories) ? data.categories : [];
       let mergedCategories = serverCategories;
 
+      // 3) Reconcile Categories, Settings, and Products with Firebase Firestore when Google Admin is connected
       if (auth.currentUser) {
+        setCloudSyncStatus('syncing');
+        setCloudSyncError('');
         try {
-          const firestoreCategories = await fetchAdminCategoriesFromFirestore();
-          if (firestoreCategories.length > 0) {
-            const serverIds = new Set(serverCategories.map((c) => c.id));
-            const missingOnServer = firestoreCategories.filter((c) => !serverIds.has(c.id));
-            if (missingOnServer.length > 0) {
-              const syncRes = await fetch('/api/admin/categories/sync', {
+          const [firestoreCategoriesRes, firestoreSettingsRes, firestoreProductsRes] =
+            await Promise.allSettled([
+              fetchAdminCategoriesFromFirestore(),
+              fetchAdminStoreSettingsFromFirestore(),
+              fetchAdminProductsFromFirestore(),
+            ]);
+
+          if (firestoreCategoriesRes.status === 'fulfilled') {
+            const firestoreCategories = firestoreCategoriesRes.value;
+            if (firestoreCategories.length > 0) {
+              const serverIds = new Set(serverCategories.map((c) => c.id));
+              const missingOnServer = firestoreCategories.filter((c) => !serverIds.has(c.id));
+              if (missingOnServer.length > 0) {
+                const syncRes = await fetch('/api/admin/categories/sync', {
+                  method: 'POST',
+                  credentials: 'same-origin',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    Authorization: `Bearer ${token}`,
+                  },
+                  body: JSON.stringify({ categories: firestoreCategories }),
+                });
+                if (syncRes.ok) {
+                  const syncData = await syncRes.json().catch(() => ({}));
+                  if (Array.isArray(syncData.categories)) {
+                    mergedCategories = syncData.categories;
+                  }
+                }
+              }
+            } else if (serverCategories.length > 0) {
+              await syncCategoriesToFirestore(serverCategories);
+            }
+          } else {
+            throw firestoreCategoriesRes.reason;
+          }
+
+          if (firestoreSettingsRes.status === 'fulfilled' && effectiveSettings) {
+            const remote = firestoreSettingsRes.value;
+            const localTs = effectiveSettings.updatedAtMs || 0;
+            const remoteTs = remote.updatedAtMs || 0;
+            const localDefault = areSettingsAtFactoryDefault(effectiveSettings);
+
+            if (
+              remote.publicSettings &&
+              ((remoteTs > localTs && !hasPendingSettingsSync()) ||
+                (localDefault && !hasPendingSettingsSync()))
+            ) {
+              const hydrated = mergeCloudDocsIntoStoreSettings(
+                effectiveSettings,
+                remote.publicSettings,
+                remote.privateData
+              );
+              const hydrateRes = await fetch('/api/admin/settings', {
+                method: 'PUT',
+                credentials: 'same-origin',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'X-Requested-With': 'XMLHttpRequest',
+                  Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify(hydrated),
+              }).catch(() => null);
+              if (hydrateRes?.ok) {
+                const hData = await hydrateRes.json().catch(() => ({}));
+                effectiveSettings = (hData.settings || hydrated) as StoreSettings;
+              } else {
+                effectiveSettings = hydrated;
+              }
+              saveCachedAdminSettings(effectiveSettings);
+              setPendingSettingsSync(false);
+            } else if (!localDefault || hasPendingSettingsSync() || !remote.publicSettings) {
+              effectiveSettings = await saveStoreSettingsToFirestore(effectiveSettings);
+            }
+          } else if (firestoreSettingsRes.status === 'rejected') {
+            throw firestoreSettingsRes.reason;
+          }
+
+          if (firestoreProductsRes.status === 'fulfilled') {
+            const remoteProducts = firestoreProductsRes.value;
+            const maxLocalProdTs = effectiveProducts.reduce(
+              (m, p) => Math.max(m, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
+              0
+            );
+            const maxRemoteProdTs = remoteProducts.reduce(
+              (m, p) => Math.max(m, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
+              0
+            );
+            if (
+              remoteProducts.length > 0 &&
+              ((maxRemoteProdTs > maxLocalProdTs && !hasLocalCatalogChanges()) ||
+                (!data.catalogModified && !hasLocalCatalogChanges() && maxRemoteProdTs > 0))
+            ) {
+              const syncProdRes = await fetch('/api/admin/products/sync', {
                 method: 'POST',
                 credentials: 'same-origin',
                 headers: {
@@ -375,25 +611,48 @@ export function AdminDashboard({
                   'X-Requested-With': 'XMLHttpRequest',
                   Authorization: `Bearer ${token}`,
                 },
-                body: JSON.stringify({ categories: firestoreCategories }),
-              });
-              if (syncRes.ok) {
-                const syncData = await syncRes.json().catch(() => ({}));
-                if (Array.isArray(syncData.categories)) {
-                  mergedCategories = syncData.categories;
-                }
+                body: JSON.stringify({ products: remoteProducts }),
+              }).catch(() => null);
+              if (syncProdRes?.ok) {
+                const spData = await syncProdRes.json().catch(() => ({}));
+                effectiveProducts = spData.products || remoteProducts;
+              } else {
+                effectiveProducts = remoteProducts;
               }
+              persistProducts(effectiveProducts, true);
+            } else if (
+              effectiveProducts.length > 0 &&
+              (remoteProducts.length === 0 ||
+                data.catalogModified ||
+                hasLocalCatalogChanges() ||
+                maxLocalProdTs > maxRemoteProdTs)
+            ) {
+              await syncProductsToFirestore(effectiveProducts, {
+                removeStaleRemote: Boolean(data.catalogModified || hasLocalCatalogChanges()),
+              });
             }
-          } else if (serverCategories.length > 0) {
-            await syncCategoriesToFirestore(serverCategories).catch(() => {});
+          } else {
+            throw firestoreProductsRes.reason;
           }
-        } catch {
-          // Keep server categories available if Firestore read is unavailable
+
+          setCloudSyncStatus('synced');
+          setCloudSyncError('');
+          setCloudLastSyncedAt(new Date().toISOString());
+        } catch (err) {
+          setCloudSyncStatus('failed');
+          setCloudSyncError(formatCloudSyncError(err));
         }
+      } else {
+        setCloudSyncStatus(
+          hasPendingSettingsSync() || hasLocalCatalogChanges() ? 'pending' : 'needs_google'
+        );
       }
 
       setCategories(mergedCategories);
-      setSettings(data.settings || null);
+      setSettings(effectiveSettings);
+      if (effectiveSettings) {
+        syncStorefrontMetaCacheFromAdmin(effectiveSettings, mergedCategories);
+      }
       setSubscribers(data.subscribers || []);
       setCoupons(data.coupons || []);
       setExpenses(data.expenses || []);
@@ -425,8 +684,9 @@ export function AdminDashboard({
   }, [adminToken, firebaseUser?.uid]);
 
   const connectVerifiedGoogleAdmin = useCallback(async () => {
+    setCloudSyncError('');
     const { idToken } = await signInWithGoogle();
-    await fetch('/api/admin/auth/firebase', {
+    const res = await fetch('/api/admin/auth/firebase', {
       method: 'POST',
       credentials: 'same-origin',
       headers: {
@@ -435,8 +695,64 @@ export function AdminDashboard({
         Authorization: `Bearer ${idToken}`,
       },
       body: JSON.stringify({ idToken }),
-    }).catch(() => {});
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = data.error || 'Google Admin verification failed on server.';
+      setCloudSyncStatus('failed');
+      setCloudSyncError(msg);
+      throw new Error(msg);
+    }
+    if (typeof data.token === 'string' && data.token) {
+      setAdminToken(data.token);
+    }
+    const tokenToUse = (typeof data.token === 'string' && data.token) || adminTokenRef.current;
+    if (tokenToUse) {
+      await fetchOverview(tokenToUse);
+    }
   }, [signInWithGoogle]);
+
+  const handleManualCloudSync = useCallback(async () => {
+    setCloudSyncError('');
+    setCloudSyncBannerOpen(true);
+    if (!auth.currentUser) {
+      setCloudSyncStatus('syncing');
+      try {
+        await connectVerifiedGoogleAdmin();
+      } catch (err) {
+        setCloudSyncStatus('failed');
+        setCloudSyncError(formatCloudSyncError(err));
+      }
+      return;
+    }
+
+    setCloudSyncStatus('syncing');
+    try {
+      if (settings) {
+        const syncedSettings = await saveStoreSettingsToFirestore({
+          ...settings,
+          updatedAtMs: Math.max(Date.now(), settings.updatedAtMs || 0),
+        });
+        setSettings(syncedSettings);
+        syncStorefrontMetaCacheFromAdmin(syncedSettings, categories);
+      }
+      if (categories.length > 0) {
+        await syncCategoriesToFirestore(categories);
+      }
+      if (products.length > 0) {
+        await syncProductsToFirestore(products, { removeStaleRemote: true });
+      }
+      if (orders.length > 0) {
+        await syncCustomerOrdersBatchToFirestoreAsAdmin(orders);
+      }
+      setCloudSyncStatus('synced');
+      setCloudSyncError('');
+      setCloudLastSyncedAt(new Date().toISOString());
+    } catch (err) {
+      setCloudSyncStatus('failed');
+      setCloudSyncError(formatCloudSyncError(err));
+    }
+  }, [connectVerifiedGoogleAdmin, settings, categories, products, orders]);
 
   const dismissLiveToast = useCallback((id: string) => {
     const existingTimer = toastTimeoutsRef.current.get(id);
@@ -626,16 +942,7 @@ export function AdminDashboard({
       setPasswordInput('');
       setConfirmPasswordInput('');
     } catch (err: unknown) {
-      const code = typeof err === 'object' && err && 'code' in err ? String((err as { code?: unknown }).code) : '';
-      if (code === 'auth/popup-closed-by-user') {
-        setAuthError('Google sign-in popup was closed before finishing.');
-      } else if (code === 'auth/unauthorized-domain') {
-        setAuthError(
-          `Add "${window.location.hostname}" to Firebase Authentication Authorized Domains, or sign in with your admin password below.`
-        );
-      } else {
-        setAuthError('Could not complete Google sign-in. Please try again.');
-      }
+      setAuthError(formatFirebaseAuthError(err));
     } finally {
       setAuthSubmitting(false);
     }
@@ -880,6 +1187,14 @@ export function AdminDashboard({
         products.filter((p) => p.id !== id),
         true
       );
+      if (auth.currentUser) {
+        void deleteProductFromFirestore(id).catch((err) => {
+          setCloudSyncStatus('failed');
+          setCloudSyncError(formatCloudSyncError(err));
+        });
+      } else {
+        setCloudSyncStatus('pending');
+      }
       fetchOverview(adminToken, { markLocalChanges: true });
     }
   }
@@ -1188,6 +1503,7 @@ export function AdminDashboard({
     try {
       const nextSettings: StoreSettings = {
         ...settings,
+        updatedAtMs: Date.now(),
         storefrontConfig: {
           shopPageColumns: settings.storefrontConfig?.shopPageColumns ?? 5,
           showOutOfStock: settings.storefrontConfig?.showOutOfStock ?? true,
@@ -1212,15 +1528,42 @@ export function AdminDashboard({
       };
       const res = await fetch('/api/admin/settings', {
         method: 'PUT',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
           Authorization: `Bearer ${adminToken}`,
         },
         body: JSON.stringify(nextSettings),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        setAdminToken(null);
+        return;
+      }
       if (res.ok && data.settings) {
-        setSettings(data.settings);
+        const savedSettings = data.settings as StoreSettings;
+        setSettings(savedSettings);
+        saveCachedAdminSettings(savedSettings);
+        syncStorefrontMetaCacheFromAdmin(savedSettings, categories);
+        if (auth.currentUser) {
+          setCloudSyncStatus('syncing');
+          void saveStoreSettingsToFirestore(savedSettings)
+            .then((cloudSaved) => {
+              setSettings(cloudSaved);
+              syncStorefrontMetaCacheFromAdmin(cloudSaved, categories);
+              setCloudSyncStatus('synced');
+              setCloudSyncError('');
+              setCloudLastSyncedAt(new Date().toISOString());
+            })
+            .catch((err) => {
+              setCloudSyncStatus('failed');
+              setCloudSyncError(formatCloudSyncError(err));
+            });
+        } else {
+          setPendingSettingsSync(true);
+          setCloudSyncStatus('pending');
+        }
       }
     } finally {
       setSavingHomeReviews(false);
@@ -1376,7 +1719,31 @@ export function AdminDashboard({
           initialTab={settingsInitialTab}
           categories={categories}
           products={products}
-          onSettingsUpdated={(updated) => setSettings(updated)}
+          onSettingsUpdated={(updated) => {
+            setSettings(updated);
+            saveCachedAdminSettings(updated);
+            syncStorefrontMetaCacheFromAdmin(updated, categories);
+            if (auth.currentUser) {
+              setCloudSyncStatus('syncing');
+              setCloudSyncError('');
+              void saveStoreSettingsToFirestore(updated)
+                .then((cloudSaved) => {
+                  setSettings(cloudSaved);
+                  syncStorefrontMetaCacheFromAdmin(cloudSaved, categories);
+                  setCloudSyncStatus('synced');
+                  setCloudSyncError('');
+                  setCloudLastSyncedAt(new Date().toISOString());
+                })
+                .catch((err) => {
+                  setCloudSyncStatus('failed');
+                  setCloudSyncError(formatCloudSyncError(err));
+                });
+            } else {
+              setPendingSettingsSync(true);
+              setCloudSyncStatus('pending');
+            }
+          }}
+          onSessionExpired={() => setAdminToken(null)}
           onCloseToDashboard={() => setActiveSection('Dashboard')}
           onOpenStorefront={onBackToStore}
         />
@@ -2126,6 +2493,63 @@ export function AdminDashboard({
 
             <button
               type="button"
+              onClick={() => void handleManualCloudSync()}
+              disabled={cloudSyncStatus === 'syncing'}
+              title={
+                cloudSyncStatus === 'failed'
+                  ? cloudSyncError || 'Cloud sync failed — click to view details or retry'
+                  : cloudSyncStatus === 'synced'
+                    ? cloudLastSyncedAt
+                      ? `Cloud synced (${new Date(cloudLastSyncedAt).toLocaleTimeString()}) — click to sync again`
+                      : 'Cloud synced — click to sync again'
+                    : firebaseUser
+                      ? 'Sync all products, photos & settings to Firebase Cloud'
+                      : 'Connect Google Admin to save all products, photos & settings to Firebase Cloud'
+              }
+              className={`h-8 px-2.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
+                cloudSyncStatus === 'synced'
+                  ? 'border-emerald-200 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-500/25'
+                  : cloudSyncStatus === 'failed'
+                    ? 'border-rose-300 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-500/25'
+                    : cloudSyncStatus === 'syncing'
+                      ? 'border-indigo-200 dark:border-indigo-500/40 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                      : 'border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/25'
+              }`}
+            >
+              {cloudSyncStatus === 'syncing' ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span className="hidden sm:inline">Syncing…</span>
+                </>
+              ) : cloudSyncStatus === 'synced' ? (
+                <>
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">Cloud Synced</span>
+                </>
+              ) : cloudSyncStatus === 'failed' ? (
+                <>
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">Sync Failed</span>
+                </>
+              ) : cloudSyncStatus === 'pending' ? (
+                <>
+                  <CloudUpload className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">
+                    {firebaseUser ? 'Sync Pending' : 'Connect Cloud Sync'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <CloudUpload className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">
+                    {firebaseUser ? 'Sync Cloud' : 'Connect Cloud Sync'}
+                  </span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={onBackToStore}
               title="View Storefront"
               className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center hover:bg-indigo-100 dark:hover:bg-indigo-500/25"
@@ -2201,6 +2625,65 @@ export function AdminDashboard({
             </button>
           </div>
         </header>
+
+        {cloudSyncBannerOpen && cloudSyncError && (
+          <div className="bg-rose-50 dark:bg-rose-950/40 border-b border-rose-200 dark:border-rose-500/30 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="font-semibold text-rose-900 dark:text-rose-200">
+                  Firebase Cloud Sync Issue
+                </p>
+                <p className="text-rose-700 dark:text-rose-300 break-words mt-0.5">
+                  {cloudSyncError}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {cloudSyncError.includes('Authorized domains') &&
+                typeof window !== 'undefined' &&
+                window.location.hostname && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(window.location.hostname);
+                      setCopiedSyncDomain(true);
+                      window.setTimeout(() => setCopiedSyncDomain(false), 2000);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-rose-300 dark:border-rose-500/40 bg-white dark:bg-slate-900 text-rose-800 dark:text-rose-200 font-medium hover:bg-rose-100 dark:hover:bg-rose-500/20 cursor-pointer"
+                  >
+                    {copiedSyncDomain ? (
+                      <>
+                        <Check className="w-3 h-3" />
+                        <span>Copied host</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        <span>Copy domain</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              <button
+                type="button"
+                onClick={() => void handleManualCloudSync()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600 text-white font-medium hover:bg-rose-700 cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>Retry Sync</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCloudSyncBannerOpen(false)}
+                aria-label="Dismiss sync alert"
+                className="p-1 rounded-md text-rose-600 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-500/20 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Mobile Quick Nav */}
         <div className="lg:hidden bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar">

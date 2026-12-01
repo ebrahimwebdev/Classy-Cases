@@ -32,10 +32,10 @@ export function formatFirebaseAuthError(error: unknown): string {
       ? String((error as { code?: unknown }).code || '')
       : '';
   const msg = error instanceof Error ? error.message : String(error || 'Authentication failed');
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
 
   if (rawCode === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
-    const host = typeof window !== 'undefined' ? window.location.hostname : '';
-    return `Google Sign-In is not enabled for "${host}". Please use Email & Password below to sign in or create your account.`;
+    return `Google Sign-In blocked: "${host}" is not listed under Firebase Authentication → Authorized domains. Copy the domain below and add it there, or use Email & Password.`;
   }
 
   switch (rawCode) {
@@ -53,14 +53,37 @@ export function formatFirebaseAuthError(error: unknown): string {
       return 'Too many sign-in attempts. Please wait a moment before trying again.';
     case 'auth/popup-closed-by-user':
       return 'Sign-in window was closed before completing authentication.';
+    case 'auth/cancelled-popup-request':
+      return 'Another Google sign-in window is already open. Please close extra popups and try again.';
     case 'auth/popup-blocked':
-      return 'Pop-up was blocked by your browser. Please allow pop-ups or sign in with email.';
+      return 'Pop-up was blocked by your browser. Please allow pop-ups for this site and try again.';
+    case 'auth/operation-not-supported-in-this-environment':
+    case 'auth/web-storage-unsupported':
+      return 'Google Sign-In popup is restricted in this embedded browser context. Open in a full tab or enable third-party cookies/popups.';
+    case 'auth/internal-error':
+      return `Google Sign-In failed (auth/internal-error). Ensure "${host}" is in Firebase Authorized domains and browser popups are allowed.`;
+    case 'auth/admin-restricted-operation':
+      return 'This sign-in method is restricted by Firebase project settings.';
+    case 'auth/account-exists-with-different-credential':
+      return 'An account already exists with this email using a different sign-in method.';
+    case 'auth/user-disabled':
+      return 'This Google account has been disabled in Firebase Authentication.';
     case 'auth/network-request-failed':
       return 'Network error occurred. Please check your connection and try again.';
     case 'auth/operation-not-allowed':
-      return 'Google Sign-In is disabled on this preview domain. Please sign in with Email & Password below.';
-    default:
-      return msg.replace(/^Firebase:\s*/i, '').replace(/\s*\(auth\/[^)]+\)\.?$/i, '') || 'Authentication failed.';
+      return 'Google Sign-In provider is disabled in Firebase Console → Authentication → Sign-in method.';
+    default: {
+      const stripped = msg
+        .replace(/^Firebase:\s*/i, '')
+        .replace(/\s*\(auth\/[^)]+\)\.?$/i, '')
+        .trim();
+      if (!stripped || stripped.toLowerCase() === 'error') {
+        return rawCode
+          ? `Google Sign-In failed (${rawCode}). Check browser popups and Firebase Authorized domains.`
+          : 'Google Sign-In could not be completed. Please try again.';
+      }
+      return rawCode && !stripped.includes(rawCode) ? `${stripped} (${rawCode})` : stripped;
+    }
   }
 }
 

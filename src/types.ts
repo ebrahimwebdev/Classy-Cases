@@ -54,6 +54,7 @@ export interface Product {
   active?: boolean;
   featured: boolean;
   createdAt: string;
+  updatedAtMs?: number;
 }
 
 export interface Category {
@@ -531,6 +532,7 @@ export interface StoreSettings {
     config: HeroPlaybackSettings;
     hiddenBuiltInVideos?: string[];
   };
+  updatedAtMs?: number;
 }
 
 export interface Subscriber {

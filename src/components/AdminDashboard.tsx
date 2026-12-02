@@ -1100,6 +1100,7 @@ export function AdminDashboard({
     }
 
     setCloudSyncStatus('syncing');
+    await auth.currentUser.getIdToken(true).catch(() => undefined);
     let firstManualSyncErr: unknown = null;
     try {
       if (settings) {
@@ -2267,7 +2268,7 @@ export function AdminDashboard({
   // Settings View
   if (activeSection === 'Settings' && settings) {
     return (
-      <div className={darkMode ? 'dark admin-dark' : ''}>
+      <div className={`${darkMode ? 'dark admin-dark' : ''} w-full max-w-full overflow-x-hidden`}>
         <AdminSettings
           settings={settings}
           adminToken={adminToken}
@@ -2435,7 +2436,7 @@ export function AdminDashboard({
   };
 
   return (
-    <div className={`${darkMode ? 'dark admin-dark' : ''} min-h-screen flex bg-[#f8f9fb] dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-x-hidden`}>
+    <div className={`${darkMode ? 'dark admin-dark' : ''} w-full max-w-full min-h-screen flex bg-[#f8f9fb] dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-x-hidden`}>
       {/* Mobile Sidebar Drawer */}
       {mobileSidebarOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
@@ -3001,7 +3002,7 @@ export function AdminDashboard({
       </aside>
 
       {/* Main Column */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 w-full flex flex-col min-w-0">
         {/* Top Bar matching Screenshot 2 */}
         <header className="h-14 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 sticky top-0 z-20">
           <div className="flex items-center gap-2 text-xs sm:text-sm min-w-0">
@@ -3159,8 +3160,8 @@ export function AdminDashboard({
         </div>
 
         {/* Viewport Content */}
-        <main className="flex-1 p-4 sm:p-6 overflow-y-auto">
-          <div className="max-w-7xl mx-auto space-y-5">
+        <main className="flex-1 w-full min-w-0 p-4 sm:p-6 overflow-y-auto overflow-x-hidden">
+          <div className="w-full min-w-0 max-w-7xl mx-auto space-y-5">
             {(overviewError || cloudSyncError) && (
               <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 flex items-center justify-between gap-3 text-xs text-rose-700 dark:text-rose-300">
                 <span className="font-medium">{overviewError || cloudSyncError}</span>

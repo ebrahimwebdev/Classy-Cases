@@ -466,6 +466,9 @@ export async function saveStoreSettingsToFirestore(
     throw new Error('Please connect your Google admin account before syncing settings to Firestore.');
   }
 
+  // Ensure the Firebase Auth token is fresh before writing protected storeSettings docs
+  await currentUser.getIdToken().catch(() => undefined);
+
   const nowMs =
     typeof settings.updatedAtMs === 'number' &&
     Number.isFinite(settings.updatedAtMs) &&
@@ -473,14 +476,21 @@ export async function saveStoreSettingsToFirestore(
       ? Math.round(settings.updatedAtMs)
       : Date.now();
 
+  const rawPg = settings.paymentGateways || {
+    bkash: { enabled: true, merchantNumber: '', mode: 'sandbox' as const, logoUrl: '' },
+    nagad: { enabled: true, merchantNumber: '', mode: 'sandbox' as const, logoUrl: '' },
+    card: { enabled: true, provider: 'SSLCommerz', storeId: '', mode: 'sandbox' as const, logoUrl: '' },
+    cod: { enabled: true, logoUrl: '' },
+  };
+
   const [logoUrl, faviconUrl, bkashLogo, nagadLogo, cardLogo, codLogo, footerLogoUrl] =
     await Promise.all([
       prepareAssetUrlForCloud(settings.logoUrl, 140000, 600, true),
       prepareAssetUrlForCloud(settings.faviconUrl, 70000, 192, true),
-      prepareAssetUrlForCloud(settings.paymentGateways.bkash.logoUrl, 60000, 220, true),
-      prepareAssetUrlForCloud(settings.paymentGateways.nagad.logoUrl, 60000, 220, true),
-      prepareAssetUrlForCloud(settings.paymentGateways.card.logoUrl, 60000, 220, true),
-      prepareAssetUrlForCloud(settings.paymentGateways.cod.logoUrl, 60000, 220, true),
+      prepareAssetUrlForCloud(rawPg.bkash?.logoUrl, 60000, 220, true),
+      prepareAssetUrlForCloud(rawPg.nagad?.logoUrl, 60000, 220, true),
+      prepareAssetUrlForCloud(rawPg.card?.logoUrl, 60000, 220, true),
+      prepareAssetUrlForCloud(rawPg.cod?.logoUrl, 60000, 220, true),
       prepareAssetUrlForCloud(settings.footerConfig?.footerLogoUrl, 140000, 600, true),
     ]);
 
@@ -564,23 +574,23 @@ export async function saveStoreSettingsToFirestore(
     seoDescription: safeStr(settings.seoDescription, 500),
     paymentGatewaysPublic: {
       bkash: {
-        enabled: settings.paymentGateways.bkash.enabled !== false,
-        mode: settings.paymentGateways.bkash.mode === 'live' ? 'live' : 'sandbox',
+        enabled: rawPg.bkash?.enabled !== false,
+        mode: rawPg.bkash?.mode === 'live' ? 'live' : 'sandbox',
         logoUrl: bkashLogo,
       },
       nagad: {
-        enabled: settings.paymentGateways.nagad.enabled !== false,
-        mode: settings.paymentGateways.nagad.mode === 'live' ? 'live' : 'sandbox',
+        enabled: rawPg.nagad?.enabled !== false,
+        mode: rawPg.nagad?.mode === 'live' ? 'live' : 'sandbox',
         logoUrl: nagadLogo,
       },
       card: {
-        enabled: settings.paymentGateways.card.enabled !== false,
-        provider: safeStr(settings.paymentGateways.card.provider, 80, 'SSLCommerz') || 'SSLCommerz',
-        mode: settings.paymentGateways.card.mode === 'live' ? 'live' : 'sandbox',
+        enabled: rawPg.card?.enabled !== false,
+        provider: safeStr(rawPg.card?.provider, 80, 'SSLCommerz') || 'SSLCommerz',
+        mode: rawPg.card?.mode === 'live' ? 'live' : 'sandbox',
         logoUrl: cardLogo,
       },
       cod: {
-        enabled: settings.paymentGateways.cod.enabled !== false,
+        enabled: rawPg.cod?.enabled !== false,
         logoUrl: codLogo,
       },
     },
@@ -602,9 +612,9 @@ export async function saveStoreSettingsToFirestore(
     autoMovePending: settings.autoMovePending !== false,
     costingMethod:
       settings.costingMethod === 'Weighted Average' ? 'Weighted Average' : 'FIFO',
-    bkashMerchantNumber: safeStr(settings.paymentGateways.bkash.merchantNumber, 40),
-    nagadMerchantNumber: safeStr(settings.paymentGateways.nagad.merchantNumber, 40),
-    cardStoreId: safeStr(settings.paymentGateways.card.storeId, 120),
+    bkashMerchantNumber: safeStr(rawPg.bkash?.merchantNumber, 40),
+    nagadMerchantNumber: safeStr(rawPg.nagad?.merchantNumber, 40),
+    cardStoreId: safeStr(rawPg.card?.storeId, 120),
     orderSettings:
       settings.orderSettings && typeof settings.orderSettings === 'object'
         ? settings.orderSettings
@@ -661,11 +671,29 @@ export async function saveStoreSettingsToFirestore(
     headerConfig: mergedHeader,
     footerConfig: mergedFooter,
     paymentGateways: {
-      ...settings.paymentGateways,
-      bkash: { ...settings.paymentGateways.bkash, logoUrl: bkashLogo },
-      nagad: { ...settings.paymentGateways.nagad, logoUrl: nagadLogo },
-      card: { ...settings.paymentGateways.card, logoUrl: cardLogo },
-      cod: { ...settings.paymentGateways.cod, logoUrl: codLogo },
+      bkash: {
+        enabled: rawPg.bkash?.enabled !== false,
+        merchantNumber: safeStr(rawPg.bkash?.merchantNumber, 40),
+        mode: rawPg.bkash?.mode === 'live' ? 'live' : 'sandbox',
+        logoUrl: bkashLogo,
+      },
+      nagad: {
+        enabled: rawPg.nagad?.enabled !== false,
+        merchantNumber: safeStr(rawPg.nagad?.merchantNumber, 40),
+        mode: rawPg.nagad?.mode === 'live' ? 'live' : 'sandbox',
+        logoUrl: nagadLogo,
+      },
+      card: {
+        enabled: rawPg.card?.enabled !== false,
+        provider: safeStr(rawPg.card?.provider, 80, 'SSLCommerz') || 'SSLCommerz',
+        storeId: safeStr(rawPg.card?.storeId, 120),
+        mode: rawPg.card?.mode === 'live' ? 'live' : 'sandbox',
+        logoUrl: cardLogo,
+      },
+      cod: {
+        enabled: rawPg.cod?.enabled !== false,
+        logoUrl: codLogo,
+      },
     },
     updatedAtMs: nowMs,
   };

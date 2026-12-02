@@ -767,7 +767,7 @@ export function AdminInventoryCatalogViews({
     const subCategoryCount = categories.filter((c) => Boolean(c.parentId)).length;
 
     return (
-      <div className="space-y-5">
+      <div className="w-full min-w-0 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
@@ -919,12 +919,13 @@ export function AdminInventoryCatalogViews({
           });
 
           return (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden">
-          <div className="px-6 pt-5 pb-3 flex flex-wrap items-center justify-between gap-2">
-            <div>
+        <div className="w-full min-w-0 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden">
+          <div className="px-4 sm:px-6 pt-4 sm:pt-5 pb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
               <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">Categories</h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                Click a category&rsquo;s arrow or sub-category badge to expand or fold sub-categories. Drag <span className="font-semibold">⋮⋮</span> or use ↑↓ arrows to reorder.
+                <span className="md:hidden">Tap a category&rsquo;s arrow or sub-category badge to expand, or use ↑↓ to reorder.</span>
+                <span className="hidden md:inline">Click a category&rsquo;s arrow or sub-category badge to expand or fold sub-categories. Drag <span className="font-semibold">⋮⋮</span> or use ↑↓ arrows to reorder.</span>
               </p>
             </div>
             <div className="flex items-center gap-2.5">
@@ -959,7 +960,243 @@ export function AdminInventoryCatalogViews({
               )}
             </div>
           </div>
-          <div className="overflow-x-auto">
+
+          {/* Mobile Stacked Card Layout */}
+          <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800">
+            {visibleHierarchical.map(({ category: cat, depth, parentName }) => {
+              const childCount = childrenCountMap.get(cat.id) || 0;
+              const hasChildren = childCount > 0;
+              const isExpanded = expandedCategoryIds.has(cat.id);
+              const treeNames = getCategoryAndDescendantNames(categories, cat.name);
+              const count = products.filter(
+                (p) =>
+                  treeNames.has(p.category.trim().toLowerCase()) ||
+                  (p.alsoShowIn || []).some((c) => treeNames.has(c.trim().toLowerCase()))
+              ).length;
+              const isActive = cat.active !== false;
+              const isFeatured = cat.featured !== false;
+              const busy = togglingCatId === cat.id || deletingCatId === cat.id || reorderingCats;
+              const parentKey = getEffectiveParentKey(cat);
+              const siblings = categories.filter((c) => getEffectiveParentKey(c) === parentKey);
+              const siblingIndex = siblings.findIndex((c) => c.id === cat.id);
+              const canMoveUp = siblingIndex > 0;
+              const canMoveDown = siblingIndex >= 0 && siblingIndex < siblings.length - 1;
+
+              return (
+                <div
+                  key={cat.id}
+                  className={`p-3.5 space-y-2.5 ${
+                    depth > 0 ? 'bg-slate-50/60 dark:bg-slate-950/35' : ''
+                  }`}
+                  style={depth > 0 ? { paddingLeft: `${14 + Math.min(depth, 3) * 14}px` } : undefined}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      {depth > 0 && (
+                        <CornerDownRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
+                      )}
+                      {hasChildren && (
+                        <button
+                          type="button"
+                          onClick={() => toggleCategoryExpanded(cat.id)}
+                          aria-expanded={isExpanded}
+                          aria-label={`${isExpanded ? 'Collapse' : 'Expand'} ${cat.name} sub-categories`}
+                          className="p-1 rounded-md text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 transition-colors cursor-pointer shrink-0"
+                        >
+                          {isExpanded ? (
+                            <ChevronDown className="w-4 h-4" />
+                          ) : (
+                            <ChevronRight className="w-4 h-4" />
+                          )}
+                        </button>
+                      )}
+                      <CategoryBrandBadge category={cat} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span
+                            onClick={hasChildren ? () => toggleCategoryExpanded(cat.id) : undefined}
+                            className={`text-[13px] font-semibold text-slate-900 dark:text-slate-100 truncate ${
+                              hasChildren ? 'cursor-pointer' : ''
+                            }`}
+                          >
+                            {cat.name}
+                          </span>
+                          {depth > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-medium">
+                              Sub
+                            </span>
+                          )}
+                          {cat.isDefault && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 text-[10px] font-semibold">
+                              Default
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                          {parentName && (
+                            <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                              Inside {parentName}
+                            </span>
+                          )}
+                          {hasChildren && (
+                            <button
+                              type="button"
+                              onClick={() => toggleCategoryExpanded(cat.id)}
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                                isExpanded
+                                  ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
+                              <span>
+                                {childCount} sub-{childCount === 1 ? 'category' : 'categories'}
+                              </span>
+                              {isExpanded ? (
+                                <ChevronDown className="w-3 h-3" />
+                              ) : (
+                                <ChevronRight className="w-3 h-3" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={busy || !onUpdateCategory}
+                        onClick={() =>
+                          handleQuickToggleCategory(cat, { featured: !isFeatured })
+                        }
+                        className="p-1.5 rounded-lg cursor-pointer disabled:opacity-50"
+                        aria-label={`Toggle featured for ${cat.name}`}
+                      >
+                        <Star
+                          className={`w-4 h-4 ${
+                            isFeatured
+                              ? 'fill-amber-400 text-amber-400'
+                              : 'text-slate-400 dark:text-slate-500'
+                          }`}
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || !onUpdateCategory}
+                        onClick={() => handleQuickToggleCategory(cat, { active: !isActive })}
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-semibold cursor-pointer disabled:opacity-50 ${
+                          isActive
+                            ? 'bg-emerald-100/80 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        {isActive ? 'Active' : 'Inactive'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {onAssignProductsToCategory ? (
+                        <button
+                          type="button"
+                          onClick={() => openAssignProductsModal(cat)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${
+                            count === 0
+                              ? 'border border-dashed border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                              : 'bg-slate-100/80 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200'
+                          }`}
+                        >
+                          <span>
+                            {count} {count === 1 ? 'product' : 'products'}
+                          </span>
+                          <Plus className="w-3 h-3 opacity-70" />
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {count} {count === 1 ? 'product' : 'products'}
+                        </span>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => openEditCategoryModal(cat, true)}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium cursor-pointer max-w-[140px] ${
+                          cat.googleCategory
+                            ? 'border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-300'
+                            : 'border border-dashed border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        <span className="font-bold text-slate-400 dark:text-slate-500">G</span>
+                        <span className="truncate">{cat.googleCategory || 'Not set'}</span>
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      {onReorderCategories && siblings.length > 1 && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={!canMoveUp || reorderingCats}
+                            onClick={() => void handleNudgeCategory(cat, -1)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 disabled:opacity-25 disabled:pointer-events-none cursor-pointer"
+                            aria-label={`Move ${cat.name} up`}
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!canMoveDown || reorderingCats}
+                            onClick={() => void handleNudgeCategory(cat, 1)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 disabled:opacity-25 disabled:pointer-events-none cursor-pointer"
+                            aria-label={`Move ${cat.name} down`}
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => openNewCategoryModal(cat.id)}
+                        className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-500/20 cursor-pointer"
+                        aria-label={`Add sub-category inside ${cat.name}`}
+                      >
+                        <FolderPlus className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditCategoryModal(cat)}
+                        className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-500/20 cursor-pointer"
+                        aria-label={`Edit ${cat.name}`}
+                      >
+                        <SquarePen className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleRemoveCategory(cat)}
+                        className="p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-500/20 cursor-pointer disabled:opacity-50"
+                        aria-label={`Remove ${cat.name}`}
+                      >
+                        {deletingCatId === cat.id ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+            {categories.length === 0 && (
+              <div className="py-10 px-4 text-center text-xs text-slate-400 dark:text-slate-500">
+                No categories yet. Click &ldquo;+ Add Category&rdquo; to create your first category.
+              </div>
+            )}
+          </div>
+
+          <div className="hidden md:block overflow-x-auto w-full">
             <table className="w-full min-w-[740px] text-left">
               <thead className="border-b border-slate-100 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 <tr>
@@ -2267,7 +2504,7 @@ export function AdminInventoryCatalogViews({
 
   if (section === 'Stock Levels') {
     return (
-      <div className="space-y-4">
+      <div className="w-full min-w-0 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
@@ -2292,8 +2529,8 @@ export function AdminInventoryCatalogViews({
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-          <div className="overflow-x-auto">
+        <div className="w-full min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div className="overflow-x-auto w-full">
             <table className="w-full min-w-[640px] text-left text-xs">
               <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
                 <tr>
@@ -2431,7 +2668,7 @@ export function AdminInventoryCatalogViews({
 
   if (section === 'Stock Adjustment') {
     return (
-      <div className="space-y-4">
+      <div className="w-full min-w-0 space-y-4">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
             <SlidersHorizontal className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
@@ -2442,8 +2679,8 @@ export function AdminInventoryCatalogViews({
           </p>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-          <div className="overflow-x-auto">
+        <div className="w-full min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div className="overflow-x-auto w-full">
             <table className="w-full min-w-[640px] text-left text-xs">
               <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
                 <tr>

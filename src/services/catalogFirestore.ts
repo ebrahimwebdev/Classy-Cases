@@ -19,18 +19,14 @@ import type {
   ProductSpecification,
   ProductVariant,
   ProductVariantOption,
-  StoreSettings,
   Subscriber,
 } from '../types';
 
 const PRODUCTS_COLLECTION = 'products';
-const STORE_SETTINGS_COLLECTION = 'storeSettings';
-const ADMIN_CONFIG_COLLECTION = 'adminConfig';
 const COUPONS_COLLECTION = 'coupons';
 const EXPENSES_COLLECTION = 'expenses';
 const REVIEWS_COLLECTION = 'reviews';
 const SUBSCRIBERS_COLLECTION = 'subscribers';
-const DEFAULT_DOC_ID = 'default';
 
 const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const MAX_PRODUCT_IMAGE_CHARS = 255000;
@@ -381,114 +377,6 @@ export async function syncProductsBatchToFirestore(products: Product[]): Promise
   if (!currentUser) return;
   for (let i = 0; i < products.length; i += 1) {
     await saveProductToFirestore(products[i], i);
-  }
-}
-
-export async function fetchPublicStoreSettingsFromFirestore(): Promise<Record<string, unknown> | null> {
-  const path = `${STORE_SETTINGS_COLLECTION}/${DEFAULT_DOC_ID}`;
-  try {
-    const snap = await getDoc(doc(db, STORE_SETTINGS_COLLECTION, DEFAULT_DOC_ID));
-    if (!snap.exists()) return null;
-    const data = snap.data() as Record<string, unknown>;
-    const { id: _id, updatedAt: _u, updatedByUid: _uid, ...rest } = data;
-    return rest;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-  }
-}
-
-export async function fetchAdminStoreSettingsFromFirestore(): Promise<StoreSettings | null> {
-  const path = `${ADMIN_CONFIG_COLLECTION}/${DEFAULT_DOC_ID}`;
-  try {
-    const snap = await getDoc(doc(db, ADMIN_CONFIG_COLLECTION, DEFAULT_DOC_ID));
-    if (!snap.exists()) return null;
-    const data = snap.data() as { settings?: StoreSettings };
-    return data?.settings || null;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-  }
-}
-
-export async function saveStoreSettingsToFirestore(settings: StoreSettings): Promise<void> {
-  const currentUser = auth.currentUser;
-  if (!currentUser) return;
-
-  const publicPath = `${STORE_SETTINGS_COLLECTION}/${DEFAULT_DOC_ID}`;
-  const adminPath = `${ADMIN_CONFIG_COLLECTION}/${DEFAULT_DOC_ID}`;
-
-  const logoUrl = await compressOversizedDataUrl(settings.logoUrl || '');
-  const faviconUrl = await compressOversizedDataUrl(settings.faviconUrl || '');
-
-  const publicPayload = stripUndefinedDeep({
-    id: DEFAULT_DOC_ID,
-    storeName: (settings.storeName?.trim() || 'Classy Cases').slice(0, 120),
-    tagline: (settings.tagline || '').trim().slice(0, 300),
-    logoUrl,
-    faviconUrl,
-    orderPrefix: (settings.orderPrefix || '').trim().slice(0, 20),
-    takePreOrders: settings.takePreOrders !== false,
-    phone: (settings.phone || '').trim().slice(0, 40),
-    email: (settings.email || '').trim().slice(0, 254),
-    address: (settings.address || '').trim().slice(0, 300),
-    openingHours: (settings.openingHours || '').trim().slice(0, 120),
-    shippingInsideDhaka: Math.max(0, Number(settings.shippingInsideDhaka) || 0),
-    shippingOutsideDhaka: Math.max(0, Number(settings.shippingOutsideDhaka) || 0),
-    freeShippingThreshold: Math.max(0, Number(settings.freeShippingThreshold) || 0),
-    reviewsEnabled: settings.storefrontConfig?.reviewsEnabled !== false,
-    homeReviewsOnlyFiveStar: settings.storefrontConfig?.homeReviewsOnlyFiveStar !== false,
-    shopPageColumns: ([2, 3, 4, 5].includes(Number(settings.storefrontConfig?.shopPageColumns))
-      ? Number(settings.storefrontConfig?.shopPageColumns)
-      : 5),
-    homeCustomization: settings.storefrontConfig?.homeCustomization || {},
-    headerConfig: settings.headerConfig || {},
-    footerConfig: settings.footerConfig || {},
-    paymentGateways: {
-      bkash: {
-        enabled: Boolean(settings.paymentGateways?.bkash?.enabled),
-        mode: settings.paymentGateways?.bkash?.mode || 'sandbox',
-        logoUrl: settings.paymentGateways?.bkash?.logoUrl || '',
-      },
-      nagad: {
-        enabled: Boolean(settings.paymentGateways?.nagad?.enabled),
-        mode: settings.paymentGateways?.nagad?.mode || 'sandbox',
-        logoUrl: settings.paymentGateways?.nagad?.logoUrl || '',
-      },
-      card: {
-        enabled: Boolean(settings.paymentGateways?.card?.enabled),
-        provider: settings.paymentGateways?.card?.provider || '',
-        mode: settings.paymentGateways?.card?.mode || 'sandbox',
-        logoUrl: settings.paymentGateways?.card?.logoUrl || '',
-      },
-      cod: {
-        enabled: settings.paymentGateways?.cod?.enabled !== false,
-        logoUrl: settings.paymentGateways?.cod?.logoUrl || '',
-      },
-    },
-    updatedAt: serverTimestamp(),
-    updatedByUid: currentUser.uid,
-  });
-
-  const adminPayload = stripUndefinedDeep({
-    id: DEFAULT_DOC_ID,
-    settings: {
-      ...settings,
-      logoUrl,
-      faviconUrl,
-    },
-    updatedAt: serverTimestamp(),
-    updatedByUid: currentUser.uid,
-  });
-
-  try {
-    await setDoc(doc(db, STORE_SETTINGS_COLLECTION, DEFAULT_DOC_ID), publicPayload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, publicPath);
-  }
-
-  try {
-    await setDoc(doc(db, ADMIN_CONFIG_COLLECTION, DEFAULT_DOC_ID), adminPayload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, adminPath);
   }
 }
 

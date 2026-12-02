@@ -1,5 +1,8 @@
 import type { Product } from '../types';
-import { saveCatalogSnapshotToIdb } from './catalogIdbCache';
+import {
+  loadCatalogSnapshotFromIdb,
+  saveCatalogSnapshotToIdb,
+} from './catalogIdbCache';
 
 export const PRODUCTS_STORAGE_KEY = 'classy_cases_products_v1';
 export const IMAGES_STORAGE_KEY = 'classy_cases_images_v1';
@@ -7,11 +10,24 @@ export const CATALOG_META_STORAGE_KEY = 'classy_cases_catalog_meta_v1';
 export const CATALOG_UPDATED_EVENT = 'classy-cases:catalog-updated';
 
 const IMAGE_REF_PREFIX = 'ls-img://';
+const IDB_IMAGE_REF_PREFIX = 'idb-img://';
+export const FALLBACK_DEFAULT_PRODUCT_IMAGE =
+  '/src/assets/images/case_magsafe_frosted_gold_1795455910914.jpg';
 
 export interface CatalogStorageMeta {
   hasLocalChanges: boolean;
   updatedAt: string;
   incompleteImages?: boolean;
+}
+
+export function isUnresolvedImageRef(val: unknown): boolean {
+  if (typeof val !== 'string') return true;
+  const trimmed = val.trim();
+  return (
+    !trimmed ||
+    trimmed.startsWith(IMAGE_REF_PREFIX) ||
+    trimmed.startsWith(IDB_IMAGE_REF_PREFIX)
+  );
 }
 
 function isBrowser(): boolean {
@@ -55,10 +71,15 @@ export function resolveImageFromStorage(
   imageMap?: Record<string, string>
 ): string {
   if (!refOrUrl || typeof refOrUrl !== 'string') return '';
-  if (!refOrUrl.startsWith(IMAGE_REF_PREFIX)) {
-    return refOrUrl;
+  const trimmed = refOrUrl.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith(IDB_IMAGE_REF_PREFIX)) {
+    return '';
   }
-  const key = refOrUrl.slice(IMAGE_REF_PREFIX.length);
+  if (!trimmed.startsWith(IMAGE_REF_PREFIX)) {
+    return trimmed;
+  }
+  const key = trimmed.slice(IMAGE_REF_PREFIX.length);
   const map = imageMap || loadStoredImages();
   return map[key] || '';
 }
@@ -135,6 +156,74 @@ export function loadStoredProducts(): Product[] | null {
   }
 }
 
+export async function loadBestLocalCatalogSnapshot(): Promise<{
+  products: Product[];
+  hasLocalChanges: boolean;
+  incompleteImages: boolean;
+} | null> {
+  if (!isBrowser()) return null;
+  const stored = loadStoredProducts();
+  const meta = loadCatalogMeta();
+
+  const storedNeedsIdb =
+    !stored ||
+    meta.incompleteImages ||
+    stored.some((p) => isUnresolvedImageRef(p.image));
+
+  if (!storedNeedsIdb && stored) {
+    return {
+      products: stored,
+      hasLocalChanges: meta.hasLocalChanges,
+      incompleteImages: false,
+    };
+  }
+
+  const idbSnap = await loadCatalogSnapshotFromIdb().catch(() => null);
+  if (idbSnap && idbSnap.products.length > 0) {
+    const idbById = new Map(idbSnap.products.map((p) => [p.id, p]));
+    if (!stored) {
+      const stillMissing = idbSnap.products.some((p) => isUnresolvedImageRef(p.image));
+      return {
+        products: idbSnap.products,
+        hasLocalChanges: idbSnap.hasLocalChanges || meta.hasLocalChanges,
+        incompleteImages: stillMissing,
+      };
+    }
+
+    const hydrated = stored.map((product) => {
+      const idbMatch = idbById.get(product.id);
+      const nextImage = !isUnresolvedImageRef(product.image)
+        ? product.image
+        : idbMatch && !isUnresolvedImageRef(idbMatch.image)
+          ? idbMatch.image
+          : '';
+      const nextGallery =
+        Array.isArray(product.galleryImages) && product.galleryImages.length > 0
+          ? product.galleryImages
+          : idbMatch?.galleryImages;
+      return {
+        ...product,
+        image: nextImage,
+        ...(nextGallery !== undefined ? { galleryImages: nextGallery } : {}),
+      };
+    });
+
+    const stillMissing = hydrated.some((p) => isUnresolvedImageRef(p.image));
+    return {
+      products: hydrated,
+      hasLocalChanges: meta.hasLocalChanges || idbSnap.hasLocalChanges,
+      incompleteImages: stillMissing,
+    };
+  }
+
+  if (!stored) return null;
+  return {
+    products: stored,
+    hasLocalChanges: meta.hasLocalChanges,
+    incompleteImages: Boolean(meta.incompleteImages) || stored.some((p) => isUnresolvedImageRef(p.image)),
+  };
+}
+
 function emitCatalogUpdated(): void {
   if (typeof window === 'undefined') return;
   try {
@@ -164,6 +253,9 @@ export function saveStoredCatalog(
   const dehydrateUrl = (rawUrl: string): string => {
     const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
     if (!trimmed) return '';
+    if (trimmed.startsWith(IDB_IMAGE_REF_PREFIX)) {
+      return '';
+    }
     if (trimmed.startsWith(IMAGE_REF_PREFIX)) {
       const refKey = trimmed.slice(IMAGE_REF_PREFIX.length);
       if (existingImageMap[refKey]) {
@@ -192,10 +284,11 @@ export function saveStoredCatalog(
       : {}),
   }));
 
+  const hasAnyMissingMainImage = dehydratedProducts.some((p) => isUnresolvedImageRef(p.image));
   const meta: CatalogStorageMeta = {
     hasLocalChanges: nextHasLocalChanges,
     updatedAt: new Date().toISOString(),
-    incompleteImages: false,
+    incompleteImages: hasAnyMissingMainImage,
   };
 
   try {
@@ -230,25 +323,30 @@ export function saveStoredCatalog(
       emitCatalogUpdated();
       return true;
     } catch {
-      // Fallback 2: strip data:image/ blobs so PRODUCTS_STORAGE_KEY never stays frozen on stale/deleted products
+      // Fallback 2: store explicit IDB sentinel instead of erasing image semantics; full images remain in IndexedDB
       try {
         window.localStorage.removeItem(IMAGES_STORAGE_KEY);
         const lightweightProducts: Product[] = compactProducts.map((product) => ({
           ...product,
-          image: product.image.startsWith(IMAGE_REF_PREFIX) || product.image.startsWith('data:image/')
-            ? ''
-            : product.image,
+          image:
+            product.image.startsWith(IMAGE_REF_PREFIX) ||
+            product.image.startsWith('data:image/') ||
+            product.image.startsWith(IDB_IMAGE_REF_PREFIX)
+              ? `${IDB_IMAGE_REF_PREFIX}${product.id}`
+              : product.image,
         }));
-        const hadDataImages = Object.keys(compactImageMap).length > 0;
+        const hadDataImages =
+          Object.keys(compactImageMap).length > 0 ||
+          lightweightProducts.some((p) => p.image.startsWith(IDB_IMAGE_REF_PREFIX));
         const lightweightMeta: CatalogStorageMeta = {
           ...meta,
-          incompleteImages: hadDataImages,
+          incompleteImages: hadDataImages || hasAnyMissingMainImage,
         };
         window.localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify(lightweightProducts));
         window.localStorage.setItem(CATALOG_META_STORAGE_KEY, JSON.stringify(lightweightMeta));
         return false;
       } catch {
-        // Last resort: clear stale product cache so deleted products never flash back on reload
+        // Last resort: clear stale product cache so deleted products never flash back; IndexedDB keeps full snapshot
         try {
           window.localStorage.removeItem(IMAGES_STORAGE_KEY);
           window.localStorage.removeItem(PRODUCTS_STORAGE_KEY);

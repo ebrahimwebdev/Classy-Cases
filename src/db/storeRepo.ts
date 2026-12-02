@@ -37,6 +37,7 @@ export interface StoreSnapshot {
   adminOwnerUid?: string | null;
   sessionSecret?: string;
   catalogModified?: boolean;
+  categoriesModified?: boolean;
 }
 
 export async function loadOrSeedStoreFromSql(
@@ -61,6 +62,7 @@ export async function loadOrSeedStoreFromSql(
             adminOwnerUid: seed.adminOwnerUid ?? null,
             sessionSecret: seed.sessionSecret ?? null,
             catalogModified: Boolean(seed.catalogModified),
+            categoriesModified: Boolean(seed.categoriesModified),
           })
           .onConflictDoNothing();
 
@@ -125,6 +127,10 @@ export async function loadOrSeedStoreFromSql(
                 active: p.active !== false,
                 featured: Boolean(p.featured),
                 createdAt: p.createdAt || new Date().toISOString(),
+                updatedAtMs:
+                  typeof p.updatedAtMs === 'number' && Number.isFinite(p.updatedAtMs)
+                    ? p.updatedAtMs
+                    : 0,
                 sortOrder: idx,
               }))
             )
@@ -247,6 +253,7 @@ export async function loadOrSeedStoreFromSql(
       adminOwnerUid: cfg.adminOwnerUid ?? null,
       sessionSecret: cfg.sessionSecret ?? undefined,
       catalogModified: Boolean(cfg.catalogModified),
+      categoriesModified: Boolean(cfg.categoriesModified),
       categories: catRows.map((c) => ({
         id: c.id,
         name: c.name,
@@ -295,6 +302,10 @@ export async function loadOrSeedStoreFromSql(
         active: p.active,
         featured: p.featured,
         createdAt: p.createdAt,
+        updatedAtMs:
+          typeof p.updatedAtMs === 'number' && Number.isFinite(p.updatedAtMs) && p.updatedAtMs > 0
+            ? p.updatedAtMs
+            : undefined,
       })),
       orders: ordRows.map((o) => ({
         id: o.id,
@@ -363,6 +374,7 @@ export async function saveStoreConfigToSql(patch: {
   adminOwnerUid?: string | null;
   sessionSecret?: string;
   catalogModified?: boolean;
+  categoriesModified?: boolean;
 }) {
   try {
     await db
@@ -373,6 +385,9 @@ export async function saveStoreConfigToSql(patch: {
         ...(patch.adminOwnerUid !== undefined ? { adminOwnerUid: patch.adminOwnerUid } : {}),
         ...(patch.sessionSecret !== undefined ? { sessionSecret: patch.sessionSecret } : {}),
         ...(patch.catalogModified !== undefined ? { catalogModified: patch.catalogModified } : {}),
+        ...(patch.categoriesModified !== undefined
+          ? { categoriesModified: patch.categoriesModified }
+          : {}),
         updatedAt: new Date(),
       })
       .where(eq(storeConfig.id, 1));
@@ -419,6 +434,10 @@ export async function upsertProductToSql(p: Product, sortOrder = 0) {
         active: p.active !== false,
         featured: Boolean(p.featured),
         createdAt: p.createdAt || new Date().toISOString(),
+        updatedAtMs:
+          typeof p.updatedAtMs === 'number' && Number.isFinite(p.updatedAtMs) && p.updatedAtMs > 0
+            ? p.updatedAtMs
+            : Date.now(),
         sortOrder,
       })
       .onConflictDoUpdate({
@@ -454,6 +473,10 @@ export async function upsertProductToSql(p: Product, sortOrder = 0) {
           seoDescription: p.seoDescription || '',
           active: p.active !== false,
           featured: Boolean(p.featured),
+          updatedAtMs:
+            typeof p.updatedAtMs === 'number' && Number.isFinite(p.updatedAtMs) && p.updatedAtMs > 0
+              ? p.updatedAtMs
+              : Date.now(),
         },
       });
   } catch (error) {
@@ -501,6 +524,10 @@ export async function replaceProductsInSql(list: Product[]) {
             active: p.active !== false,
             featured: Boolean(p.featured),
             createdAt: p.createdAt || new Date().toISOString(),
+            updatedAtMs:
+              typeof p.updatedAtMs === 'number' && Number.isFinite(p.updatedAtMs) && p.updatedAtMs > 0
+                ? p.updatedAtMs
+                : Date.now(),
             sortOrder: idx,
           }))
         );

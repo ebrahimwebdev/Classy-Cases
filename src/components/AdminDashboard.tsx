@@ -133,8 +133,8 @@ import {
 } from '../services/productFirestore';
 import {
   hasLocalCatalogChanges,
-  loadCatalogMeta,
-  loadStoredProducts,
+  isUnresolvedImageRef,
+  loadBestLocalCatalogSnapshot,
 } from '../services/productStorage';
 import {
   areCategoriesAtFactoryDefault,
@@ -491,49 +491,69 @@ export function AdminDashboard({
       const serverOrders: Order[] = Array.isArray(data.orders) ? data.orders : [];
       setOrders(serverOrders);
 
-      // 1) Resolve local + server Products
+      // 1) Resolve local (IndexedDB + localStorage) + server Products
       const serverProducts: Product[] = data.products || [];
       let effectiveProducts: Product[] = serverProducts;
-      if (!data.catalogModified && hasLocalCatalogChanges()) {
-        const storedProducts = loadStoredProducts();
-        if (storedProducts && storedProducts.length > 0) {
-          const catalogMeta = loadCatalogMeta();
-          const serverById = new Map(serverProducts.map((sp) => [sp.id, sp]));
-          const hydratedStored = catalogMeta.incompleteImages
-            ? storedProducts.map((p) => {
-                if (p.image) return p;
-                const match = serverById.get(p.id);
-                return match?.image ? { ...p, image: match.image } : p;
-              })
-            : storedProducts;
-          const syncRes = await fetchWithTimeout(
-            '/api/admin/products/sync',
-            {
-              method: 'POST',
-              credentials: 'same-origin',
-              headers: {
-                'Content-Type': 'application/json',
-                'X-Requested-With': 'XMLHttpRequest',
-                Authorization: `Bearer ${token}`,
-              },
-              body: JSON.stringify({ products: hydratedStored }),
+      const localCatalogSnapshot = await loadBestLocalCatalogSnapshot();
+
+      const maxServerTs = serverProducts.reduce(
+        (max, p) => Math.max(max, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
+        0
+      );
+      const maxLocalSnapshotTs =
+        localCatalogSnapshot?.products.reduce(
+          (max, p) => Math.max(max, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
+          0
+        ) || 0;
+
+      const shouldRestoreLocalCatalogToServer = Boolean(
+        localCatalogSnapshot &&
+          localCatalogSnapshot.hasLocalChanges &&
+          localCatalogSnapshot.products.length > 0 &&
+          (!data.catalogModified || maxLocalSnapshotTs > maxServerTs)
+      );
+
+      if (shouldRestoreLocalCatalogToServer && localCatalogSnapshot) {
+        const serverById = new Map(serverProducts.map((sp) => [sp.id, sp]));
+        const hydratedStored = localCatalogSnapshot.products.map((p) => {
+          if (!isUnresolvedImageRef(p.image)) return p;
+          const match = serverById.get(p.id);
+          return match && !isUnresolvedImageRef(match.image)
+            ? {
+                ...p,
+                image: match.image,
+                galleryImages:
+                  p.galleryImages && p.galleryImages.length > 0
+                    ? p.galleryImages
+                    : match.galleryImages,
+              }
+            : p;
+        });
+        const syncRes = await fetchWithTimeout(
+          '/api/admin/products/sync',
+          {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'XMLHttpRequest',
+              Authorization: `Bearer ${token}`,
             },
-            15000
-          ).catch(() => null);
-          if (syncRes?.ok) {
-            const syncData = await syncRes.json().catch(() => ({}));
-            effectiveProducts = syncData.products || hydratedStored;
-            persistProducts(effectiveProducts, true);
-          } else {
-            syncWithServerCatalog(serverProducts, false);
-          }
+            body: JSON.stringify({ products: hydratedStored }),
+          },
+          15000
+        ).catch(() => null);
+        if (syncRes?.ok) {
+          const syncData = await syncRes.json().catch(() => ({}));
+          effectiveProducts = syncData.products || hydratedStored;
+          persistProducts(effectiveProducts, true);
         } else {
-          syncWithServerCatalog(serverProducts, false);
+          effectiveProducts = syncWithServerCatalog(serverProducts, Boolean(data.catalogModified));
         }
       } else if (options?.markLocalChanges) {
         persistProducts(serverProducts, true);
       } else {
-        syncWithServerCatalog(serverProducts, Boolean(data.catalogModified));
+        effectiveProducts = syncWithServerCatalog(serverProducts, Boolean(data.catalogModified));
       }
 
       // 2) Resolve local + server Settings
@@ -792,11 +812,20 @@ export function AdminDashboard({
                 Boolean(data.catalogModified || hasLocalCatalogChanges()) &&
                 remoteProducts.some((rp) => !localIds.has(rp.id));
 
-              if (
+              const shouldPullFirestoreProducts =
                 remoteProducts.length > 0 &&
-                ((maxRemoteProdTs > maxLocalProdTs && !hasLocalCatalogChanges()) ||
-                  (!data.catalogModified && !hasLocalCatalogChanges() && maxRemoteProdTs > 0))
-              ) {
+                ((!data.catalogModified && !hasLocalCatalogChanges()) ||
+                  maxRemoteProdTs > maxLocalProdTs);
+
+              if (shouldPullFirestoreProducts) {
+                // Keep any brand-new local product edited more recently than remote snapshot
+                const extraLocalNewer = effectiveProducts.filter(
+                  (lp) => !remoteById.has(lp.id) && (lp.updatedAtMs || 0) > maxRemoteProdTs
+                );
+                const mergedCatalog =
+                  extraLocalNewer.length > 0
+                    ? [...extraLocalNewer, ...remoteProducts]
+                    : remoteProducts;
                 const syncProdRes = await fetchWithTimeout(
                   '/api/admin/products/sync',
                   {
@@ -807,17 +836,24 @@ export function AdminDashboard({
                       'X-Requested-With': 'XMLHttpRequest',
                       Authorization: `Bearer ${token}`,
                     },
-                    body: JSON.stringify({ products: remoteProducts }),
+                    body: JSON.stringify({ products: mergedCatalog }),
                   },
                   15000
                 ).catch(() => null);
                 if (syncProdRes?.ok) {
                   const spData = await syncProdRes.json().catch(() => ({}));
-                  effectiveProducts = spData.products || remoteProducts;
+                  effectiveProducts = spData.products || mergedCatalog;
                 } else {
-                  effectiveProducts = remoteProducts;
+                  effectiveProducts = mergedCatalog;
                 }
                 persistProducts(effectiveProducts, true);
+                if (extraLocalNewer.length > 0) {
+                  await withTimeout(
+                    syncProductsToFirestore(effectiveProducts, { removeStaleRemote: true }),
+                    15000,
+                    'Product Cloud Sync'
+                  );
+                }
               } else if (
                 effectiveProducts.length > 0 &&
                 (remoteProducts.length === 0 ||
@@ -1622,12 +1658,35 @@ export function AdminDashboard({
       setProductSaving(false);
     }
 
-    if (savedProduct && auth.currentUser) {
-      void saveProductToFirestore(savedProduct, savedIndex).catch((err) => {
-        console.warn('Firestore product save sync skipped:', err);
-      });
+    await runCloudWriteAndRefresh(
+      'Product Firestore save',
+      savedProduct ? () => saveProductToFirestore(savedProduct!, savedIndex) : null,
+      { markLocalChanges: true }
+    );
+  }
+
+  async function runCloudWriteAndRefresh(
+    taskLabel: string,
+    cloudFn: (() => Promise<unknown>) | null,
+    options?: { markLocalChanges?: boolean }
+  ) {
+    if (auth.currentUser && cloudFn) {
+      setCloudSyncStatus('syncing');
+      setCloudSyncError('');
+      try {
+        await withTimeout(cloudFn(), 15000, taskLabel);
+        setCloudSyncStatus('synced');
+        setCloudLastSyncedAt(new Date().toISOString());
+      } catch (err) {
+        setCloudSyncStatus('failed');
+        setCloudSyncError(formatCloudSyncError(err));
+      }
+    } else if (!auth.currentUser) {
+      setCloudSyncStatus('pending');
     }
-    void fetchOverview(adminToken, { markLocalChanges: true });
+    if (adminToken) {
+      await fetchOverview(adminToken, options);
+    }
   }
 
   async function handleCreateImportedProduct(payload: ProductEditorPayload) {
@@ -1667,10 +1726,14 @@ export function AdminDashboard({
       throw new Error(msg);
     }
     if (data.product) {
-      persistProducts([data.product, ...products], true);
-      if (auth.currentUser) {
-        void withTimeout(saveProductToFirestore(data.product, 0), 10000, 'Product Firestore sync').catch(() => {});
-      }
+      const created: Product = data.product;
+      persistProducts([created, ...products], true);
+      void runCloudWriteAndRefresh(
+        'Product Firestore sync',
+        () => saveProductToFirestore(created, 0),
+        { markLocalChanges: true }
+      );
+      return;
     }
     void fetchOverview(adminToken, { markLocalChanges: true });
   }
@@ -1702,17 +1765,21 @@ export function AdminDashboard({
         return;
       }
       if (data.product) {
-        const exists = products.some((item) => item.id === data.product.id);
+        const updated: Product = data.product;
+        const exists = products.some((item) => item.id === updated.id);
         persistProducts(
           exists
-            ? products.map((item) => (item.id === p.id ? data.product : item))
-            : [data.product, ...products],
+            ? products.map((item) => (item.id === p.id ? updated : item))
+            : [updated, ...products],
           true
         );
-        if (auth.currentUser) {
-          const idx = Math.max(0, products.findIndex((item) => item.id === p.id));
-          void withTimeout(saveProductToFirestore(data.product, idx), 10000, 'Product Firestore sync').catch(() => {});
-        }
+        const idx = Math.max(0, products.findIndex((item) => item.id === p.id));
+        void runCloudWriteAndRefresh(
+          'Product Firestore sync',
+          () => saveProductToFirestore(updated, idx),
+          { markLocalChanges: true }
+        );
+        return;
       }
       void fetchOverview(adminToken, { markLocalChanges: true });
     } catch (err) {
@@ -1756,10 +1823,14 @@ export function AdminDashboard({
         return;
       }
       if (data.product) {
-        persistProducts([data.product, ...products], true);
-        if (auth.currentUser) {
-          void withTimeout(saveProductToFirestore(data.product, 0), 10000, 'Product Firestore sync').catch(() => {});
-        }
+        const duplicated: Product = data.product;
+        persistProducts([duplicated, ...products], true);
+        void runCloudWriteAndRefresh(
+          'Product Firestore sync',
+          () => saveProductToFirestore(duplicated, 0),
+          { markLocalChanges: true }
+        );
+        return;
       }
       void fetchOverview(adminToken, { markLocalChanges: true });
     } catch (err) {
@@ -1818,15 +1889,12 @@ export function AdminDashboard({
       if (settings) {
         syncStorefrontMetaCacheFromAdmin(settings, nextList);
       }
-      if (auth.currentUser) {
-        void withTimeout(
-          saveCategoryToFirestore(createdCategory, categories.length, nextList),
-          10000,
-          'Category Firestore create'
-        ).catch((err) => {
-          console.warn('Firestore category create sync skipped:', err);
-        });
-      }
+      await runCloudWriteAndRefresh(
+        'Category Firestore create',
+        () => saveCategoryToFirestore(createdCategory, categories.length, nextList),
+        { markLocalChanges: true }
+      );
+      return;
     }
     void fetchOverview(adminToken, { markLocalChanges: true });
   }
@@ -1884,15 +1952,12 @@ export function AdminDashboard({
       if (settings) {
         syncStorefrontMetaCacheFromAdmin(settings, nextList);
       }
-      if (auth.currentUser) {
-        void withTimeout(
-          saveCategoryToFirestore(updatedCategory, idx, nextList),
-          10000,
-          'Category Firestore update'
-        ).catch((err) => {
-          console.warn('Firestore category update sync skipped:', err);
-        });
-      }
+      await runCloudWriteAndRefresh(
+        'Category Firestore update',
+        () => saveCategoryToFirestore(updatedCategory, idx, nextList),
+        { markLocalChanges: true }
+      );
+      return;
     }
     void fetchOverview(adminToken, { markLocalChanges: true });
   }
@@ -1917,17 +1982,11 @@ export function AdminDashboard({
           products.filter((p) => p.id !== id),
           true
         );
-        if (auth.currentUser) {
-          void withTimeout(deleteProductFromFirestore(id), 10000, 'Product Firestore delete').catch(
-            (err) => {
-              setCloudSyncStatus('failed');
-              setCloudSyncError(formatCloudSyncError(err));
-            }
-          );
-        } else {
-          setCloudSyncStatus('pending');
-        }
-        void fetchOverview(adminToken, { markLocalChanges: true });
+        void runCloudWriteAndRefresh(
+          'Product Firestore delete',
+          () => deleteProductFromFirestore(id),
+          { markLocalChanges: true }
+        );
       }
     } catch (err) {
       setOverviewError(
@@ -2012,12 +2071,13 @@ export function AdminDashboard({
           products.map((item) => (item.id === p.id ? saved : item)),
           true
         );
-        if (auth.currentUser) {
-          const idx = Math.max(0, products.findIndex((item) => item.id === p.id));
-          void withTimeout(saveProductToFirestore(saved, idx), 10000, 'Stock Firestore sync').catch(
-            () => {}
-          );
-        }
+        const idx = Math.max(0, products.findIndex((item) => item.id === p.id));
+        void runCloudWriteAndRefresh(
+          'Stock Firestore sync',
+          () => saveProductToFirestore(saved, idx),
+          { markLocalChanges: true }
+        );
+        return;
       }
       void fetchOverview(adminToken, { markLocalChanges: true });
     } catch (err) {
@@ -2072,16 +2132,11 @@ export function AdminDashboard({
     if (settings) {
       syncStorefrontMetaCacheFromAdmin(settings, nextList);
     }
-    if (auth.currentUser) {
-      void withTimeout(
-        deleteCategoryFromFirestore(id, reparentedChildren),
-        10000,
-        'Category Firestore delete'
-      ).catch((err) => {
-        console.warn('Firestore category delete sync skipped:', err);
-      });
-    }
-    void fetchOverview(adminToken, { markLocalChanges: true });
+    await runCloudWriteAndRefresh(
+      'Category Firestore delete',
+      () => deleteCategoryFromFirestore(id, reparentedChildren),
+      { markLocalChanges: true }
+    );
   }
 
   async function handleSyncCategoriesToFirestore() {
@@ -2127,16 +2182,11 @@ export function AdminDashboard({
       if (settings) {
         syncStorefrontMetaCacheFromAdmin(settings, persistedCategories);
       }
-      if (auth.currentUser) {
-        void withTimeout(
-          syncCategoriesToFirestore(persistedCategories),
-          10000,
-          'Category reorder Firestore sync'
-        ).catch((err) => {
-          console.warn('Firestore category reorder sync skipped:', err);
-        });
-      }
-      void fetchOverview(adminToken, { markLocalChanges: true });
+      await runCloudWriteAndRefresh(
+        'Category reorder Firestore sync',
+        () => syncCategoriesToFirestore(persistedCategories),
+        { markLocalChanges: true }
+      );
     } catch (err) {
       setCategories(previous);
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -2231,19 +2281,17 @@ export function AdminDashboard({
     if (updatedProductsMap.size > 0) {
       const nextProducts = products.map((p) => updatedProductsMap.get(p.id) || p);
       persistProducts(nextProducts, true);
-      if (auth.currentUser) {
-        void withTimeout(
+      await runCloudWriteAndRefresh(
+        'Category product assign Firestore sync',
+        () =>
           Promise.all(
             Array.from(updatedProductsMap.values()).map((prod) => {
               const idx = Math.max(0, nextProducts.findIndex((item) => item.id === prod.id));
               return saveProductToFirestore(prod, idx);
             })
           ),
-          12000,
-          'Category product assign Firestore sync'
-        ).catch(() => {});
-      }
-      void fetchOverview(adminToken, { markLocalChanges: true });
+        { markLocalChanges: true }
+      );
     }
   }
 
@@ -3441,6 +3489,9 @@ export function AdminDashboard({
                 className="h-8 px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer shrink-0"
               >
                 <Cloud className="w-3.5 h-3.5" />
+                <span className="sm:hidden">
+                  {cloudSyncStatus === 'syncing' ? 'Syncing...' : 'Cloud Save'}
+                </span>
                 <span className="hidden sm:inline">
                   {cloudSyncStatus === 'syncing' ? 'Connecting...' : 'Enable Cloud Save'}
                 </span>

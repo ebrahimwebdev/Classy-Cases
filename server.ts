@@ -3211,20 +3211,37 @@ async function startServer() {
       return;
     }
 
+    const existingById = new Map(db.products.map((p) => [p.id, p]));
     const sanitized: Product[] = incoming
       .filter((item): item is Product => Boolean(item && typeof item === 'object' && typeof item.title === 'string' && item.title.trim()))
       .map((item) => {
+        const id =
+          typeof item.id === 'string' && item.id.trim()
+            ? item.id.trim()
+            : `prod-${crypto.randomUUID().slice(0, 8)}`;
+        const existing = existingById.get(id);
         const price = Number.isFinite(Number(item.price)) ? Math.max(0, Number(item.price)) : 0;
         const originalPrice = Number.isFinite(Number(item.originalPrice)) ? Math.max(0, Number(item.originalPrice)) : price;
-        const safeImg = isSafeImageSource(item.image)
+        const incomingImageValid = isSafeImageSource(item.image) && item.image.trim() !== '';
+        const existingImageValid =
+          existing && isSafeImageSource(existing.image) && existing.image.trim() !== '';
+        const safeImg = incomingImageValid
           ? item.image.trim()
-          : '/src/assets/images/case_magsafe_frosted_gold_1795455910914.jpg';
-        const safeGallery = Array.isArray(item.galleryImages)
+          : existingImageValid
+            ? existing.image.trim()
+            : '/src/assets/images/case_magsafe_frosted_gold_1795455910914.jpg';
+        const incomingGallery = Array.isArray(item.galleryImages)
           ? item.galleryImages.filter(isSafeImageSource).map((g) => g.trim()).slice(0, 4)
           : [];
+        const safeGallery =
+          incomingGallery.length > 0
+            ? incomingGallery
+            : !incomingImageValid && existing && Array.isArray(existing.galleryImages)
+              ? existing.galleryImages.filter(isSafeImageSource).map((g) => g.trim()).slice(0, 4)
+              : [];
         return {
           ...item,
-          id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `prod-${crypto.randomUUID().slice(0, 8)}`,
+          id,
           title: item.title.trim(),
           price,
           originalPrice,
@@ -3650,7 +3667,10 @@ async function startServer() {
       shippingClass: typeof body.shippingClass === 'string' ? body.shippingClass.trim() : 'No class',
     };
     try {
-      await trySqlWrite('createCategory', () => upsertCategoryToSql(category, db.categories.length));
+      await trySqlWrite('createCategory', async () => {
+        await upsertCategoryToSql(category, db.categories.length);
+        await saveStoreConfigToSql({ categoriesModified: true });
+      });
       db.categories.push(category);
       db.categoriesModified = true;
       saveDatabase();
@@ -3691,7 +3711,10 @@ async function startServer() {
     try {
       db.categories = nextList;
       db.categoriesModified = true;
-      await trySqlWrite('reorderCategories', () => reorderCategoriesInSql(nextList.map((c) => c.id)));
+      await trySqlWrite('reorderCategories', async () => {
+        await reorderCategoriesInSql(nextList.map((c) => c.id));
+        await saveStoreConfigToSql({ categoriesModified: true });
+      });
       saveDatabase();
       res.json({ categories: db.categories });
     } catch (err) {
@@ -3778,9 +3801,10 @@ async function startServer() {
       if (isUpsertNew) {
         db.categories.push(category);
       }
-      await trySqlWrite('updateCategory', () =>
-        upsertCategoryToSql(category, isUpsertNew ? db.categories.length - 1 : undefined)
-      );
+      await trySqlWrite('updateCategory', async () => {
+        await upsertCategoryToSql(category, isUpsertNew ? db.categories.length - 1 : undefined);
+        await saveStoreConfigToSql({ categoriesModified: true });
+      });
       db.categoriesModified = true;
       saveDatabase();
       res.json({ category });
@@ -3797,14 +3821,21 @@ async function startServer() {
     }
     const deletedId = db.categories[idx].id;
     try {
-      await trySqlWrite('deleteCategory', () => deleteCategoryFromSql(deletedId));
       db.categories.splice(idx, 1);
+      const reparented: Category[] = [];
       for (const child of db.categories) {
         if (child.parentId === deletedId) {
           child.parentId = '';
-          await trySqlWrite('reparentCategoryChild', () => upsertCategoryToSql(child));
+          reparented.push(child);
         }
       }
+      await trySqlWrite('deleteCategory', async () => {
+        await deleteCategoryFromSql(deletedId);
+        for (const child of reparented) {
+          await upsertCategoryToSql(child);
+        }
+        await saveStoreConfigToSql({ categoriesModified: true });
+      });
       db.categoriesModified = true;
       saveDatabase();
       res.json({ ok: true });
@@ -3889,6 +3920,9 @@ async function startServer() {
 
     if (changed) {
       db.categoriesModified = true;
+      await trySqlWrite('markCategoriesModified', () =>
+        saveStoreConfigToSql({ categoriesModified: true })
+      );
       saveDatabase();
     }
     res.json({
@@ -4725,6 +4759,7 @@ async function startServer() {
       config: sanitizedConfig,
       hiddenBuiltInVideos: db.settings.heroVideos?.hiddenBuiltInVideos || [],
     };
+    db.settings.updatedAtMs = Math.max(Date.now(), db.settings.updatedAtMs || 0);
 
     try {
       await trySqlWrite('saveHeroConfig', () => saveStoreConfigToSql({ settings: db.settings }));

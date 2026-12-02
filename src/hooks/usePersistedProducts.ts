@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Product } from '../types';
-import { loadCatalogSnapshotFromIdb } from '../services/catalogIdbCache';
+import {
+  loadCatalogSnapshotFromIdb,
+  type CatalogIdbSnapshot,
+} from '../services/catalogIdbCache';
 import {
   hasLocalCatalogChanges,
+  isUnresolvedImageRef,
   loadCatalogMeta,
   loadStoredProducts,
   saveStoredCatalog,
@@ -24,8 +28,10 @@ function resolveInitialCatalog(activeOnly: boolean): {
   hasCached: boolean;
 } {
   const stored = loadStoredProducts();
+  const meta = loadCatalogMeta();
   const storedComplete =
-    stored !== null && !(activeOnly && loadCatalogMeta().incompleteImages);
+    stored !== null &&
+    !(activeOnly && (meta.incompleteImages || stored.some((p) => isUnresolvedImageRef(p.image))));
   const bootstrap = readInitialStoreBootstrap();
   const bootstrapProducts = Array.isArray(bootstrap?.products) ? bootstrap.products : [];
 
@@ -48,6 +54,40 @@ function resolveInitialCatalog(activeOnly: boolean): {
   return { products: [], hasCached: false };
 }
 
+function mergeHydratedImages(
+  baseList: Product[],
+  idbSnap: CatalogIdbSnapshot | null,
+  serverById?: Map<string, Product>
+): Product[] {
+  const idbById = new Map(
+    idbSnap && Array.isArray(idbSnap.products)
+      ? idbSnap.products.map((p) => [p.id, p])
+      : []
+  );
+  return baseList.map((p) => {
+    const idbMatch = idbById.get(p.id);
+    const serverMatch = serverById?.get(p.id);
+    const nextImage = !isUnresolvedImageRef(p.image)
+      ? p.image
+      : idbMatch && !isUnresolvedImageRef(idbMatch.image)
+        ? idbMatch.image
+        : serverMatch && !isUnresolvedImageRef(serverMatch.image)
+          ? serverMatch.image
+          : '';
+    const nextGallery =
+      Array.isArray(p.galleryImages) && p.galleryImages.length > 0
+        ? p.galleryImages
+        : idbMatch?.galleryImages && idbMatch.galleryImages.length > 0
+          ? idbMatch.galleryImages
+          : serverMatch?.galleryImages;
+    return {
+      ...p,
+      image: nextImage,
+      ...(nextGallery !== undefined ? { galleryImages: nextGallery } : {}),
+    };
+  });
+}
+
 export function usePersistedProducts(options: UsePersistedProductsOptions = {}) {
   const { activeOnly = false } = options;
 
@@ -59,6 +99,7 @@ export function usePersistedProducts(options: UsePersistedProductsOptions = {}) 
     () => resolveInitialCatalog(activeOnly).hasCached
   );
   const networkSyncedRef = useRef(false);
+  const idbSnapshotRef = useRef<CatalogIdbSnapshot | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -67,21 +108,41 @@ export function usePersistedProducts(options: UsePersistedProductsOptions = {}) 
     const needsIdbHydration =
       !hasCachedCatalog ||
       meta.incompleteImages ||
+      products.some((p) => isUnresolvedImageRef(p.image)) ||
       (!bootstrap?.catalogModified && !hasLocalCatalogChanges());
 
-    if (needsIdbHydration) {
-      void loadCatalogSnapshotFromIdb().then((snap) => {
-        if (!active || !snap || snap.products.length === 0) return;
-        if (networkSyncedRef.current && !snap.hasLocalChanges) return;
-        setProductsState(filterActive(snap.products, activeOnly));
+    void loadCatalogSnapshotFromIdb().then((snap) => {
+      if (!active || !snap || snap.products.length === 0) return;
+      idbSnapshotRef.current = snap;
+      if (needsIdbHydration && (!networkSyncedRef.current || meta.incompleteImages)) {
+        setProductsState((prev) => {
+          const base = prev.length > 0 && meta.incompleteImages ? prev : snap.products;
+          const hydrated = mergeHydratedImages(base, snap);
+          return filterActive(hydrated, activeOnly);
+        });
         setHasCachedCatalog(true);
-      });
-    }
+      } else {
+        setProductsState((prev) => {
+          if (!prev.some((p) => isUnresolvedImageRef(p.image))) return prev;
+          return filterActive(mergeHydratedImages(prev, snap), activeOnly);
+        });
+      }
+    });
 
     const unsubscribe = subscribeToCatalogStorage(() => {
       const stored = loadStoredProducts();
-      if (stored && !(activeOnly && loadCatalogMeta().incompleteImages)) {
-        setProductsState(filterActive(stored, activeOnly));
+      const nextMeta = loadCatalogMeta();
+      if (
+        stored &&
+        !(
+          activeOnly &&
+          (nextMeta.incompleteImages || stored.some((p) => isUnresolvedImageRef(p.image)))
+        )
+      ) {
+        const hydrated = idbSnapshotRef.current
+          ? mergeHydratedImages(stored, idbSnapshotRef.current)
+          : stored;
+        setProductsState(filterActive(hydrated, activeOnly));
         setHasCachedCatalog(true);
       }
     });
@@ -103,10 +164,10 @@ export function usePersistedProducts(options: UsePersistedProductsOptions = {}) 
   );
 
   /**
-   * Reconciles products fetched from the server with localStorage.
+   * Reconciles products fetched from the server with localStorage & IndexedDB.
    * If the server has fresh default seed data (`serverCatalogModified === false`)
-   * while the browser holds user-saved products/images in localStorage,
-   * the localStorage catalog is preserved and returned.
+   * while the browser holds user-saved products/images, the local catalog is preserved
+   * with full IndexedDB images hydrated before syncing or rendering.
    */
   const syncWithServerCatalog = useCallback(
     (serverProducts: Product[], serverCatalogModified: boolean): Product[] => {
@@ -114,31 +175,45 @@ export function usePersistedProducts(options: UsePersistedProductsOptions = {}) 
         networkSyncedRef.current = true;
       }
       const stored = loadStoredProducts();
-      if (!serverCatalogModified && stored && hasLocalCatalogChanges()) {
-        const meta = loadCatalogMeta();
-        if (meta.incompleteImages) {
-          const serverById = new Map(serverProducts.map((sp) => [sp.id, sp]));
-          const hydrated = stored.map((p) => {
-            if (p.image) return p;
-            const match = serverById.get(p.id);
-            return match?.image ? { ...p, image: match.image } : p;
-          });
+      const meta = loadCatalogMeta();
+      const serverById = new Map(serverProducts.map((sp) => [sp.id, sp]));
+
+      if (!serverCatalogModified && hasLocalCatalogChanges()) {
+        if (stored && stored.length > 0) {
+          const hydrated =
+            meta.incompleteImages || stored.some((p) => isUnresolvedImageRef(p.image))
+              ? mergeHydratedImages(stored, idbSnapshotRef.current, serverById)
+              : stored;
+          if (hydrated.some((p) => isUnresolvedImageRef(p.image)) && !idbSnapshotRef.current) {
+            void loadCatalogSnapshotFromIdb().then((snap) => {
+              if (!snap) return;
+              idbSnapshotRef.current = snap;
+              setProductsState(filterActive(mergeHydratedImages(hydrated, snap, serverById), activeOnly));
+            });
+          }
           setProductsState(filterActive(hydrated, activeOnly));
           setHasCachedCatalog(true);
           return hydrated;
         }
-        const visible = filterActive(stored, activeOnly);
-        setProductsState(visible);
-        setHasCachedCatalog(true);
-        return stored;
+        if (idbSnapshotRef.current && idbSnapshotRef.current.products.length > 0) {
+          const hydratedIdb = mergeHydratedImages(
+            idbSnapshotRef.current.products,
+            idbSnapshotRef.current,
+            serverById
+          );
+          setProductsState(filterActive(hydratedIdb, activeOnly));
+          setHasCachedCatalog(true);
+          return hydratedIdb;
+        }
       }
 
-      saveStoredCatalog(serverProducts, {
+      const safeServerProducts = mergeHydratedImages(serverProducts, idbSnapshotRef.current);
+      saveStoredCatalog(safeServerProducts, {
         markLocalChanges: serverCatalogModified || hasLocalCatalogChanges(),
       });
-      setProductsState(filterActive(serverProducts, activeOnly));
+      setProductsState(filterActive(safeServerProducts, activeOnly));
       setHasCachedCatalog(true);
-      return serverProducts;
+      return safeServerProducts;
     },
     [activeOnly]
   );

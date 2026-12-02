@@ -53,6 +53,7 @@ export const storeConfig = pgTable('store_config', {
   adminOwnerUid: text('admin_owner_uid'),
   sessionSecret: text('session_secret'),
   catalogModified: boolean('catalog_modified').default(false).notNull(),
+  categoriesModified: boolean('categories_modified').default(false).notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
@@ -106,6 +107,7 @@ export const products = pgTable('products', {
   active: boolean('active').default(true).notNull(),
   featured: boolean('featured').default(false).notNull(),
   createdAt: text('created_at').notNull(),
+  updatedAtMs: doublePrecision('updated_at_ms').default(0).notNull(),
   sortOrder: integer('sort_order').default(0).notNull(),
 });
 

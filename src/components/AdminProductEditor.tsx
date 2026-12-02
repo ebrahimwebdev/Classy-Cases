@@ -260,7 +260,7 @@ export function AdminProductEditor({
   const [active, setActive] = useState(editingProduct?.active !== false);
 
   const [mainImage, setMainImage] = useState(
-    editingProduct?.image || presetImages[0]?.url || ''
+    editingProduct ? editingProduct.image || '' : presetImages[0]?.url || ''
   );
   const [galleryImages, setGalleryImages] = useState<string[]>(
     editingProduct?.galleryImages || []
@@ -543,8 +543,7 @@ export function AdminProductEditor({
       image:
         normalizeImageUrlForFirestore(mainImage) ||
         mainImage.trim() ||
-        presetImages[0]?.url ||
-        '',
+        (editingProduct ? '' : presetImages[0]?.url || ''),
       galleryImages: galleryImages
         .slice(0, 4)
         .map((img) => normalizeImageUrlForFirestore(img) || img.trim())

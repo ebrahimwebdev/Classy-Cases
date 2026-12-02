@@ -105,6 +105,7 @@ import {
   areCategoriesAtFactoryDefault,
   hasLocalCategoriesChanges,
 } from '../services/settingsStorage';
+import { hasLocalCatalogChanges } from '../services/productStorage';
 import { loadCustomerProfile } from '../services/userAccountService';
 import { readInitialStoreBootstrap } from '../utils/storeBootstrap';
 
@@ -595,12 +596,19 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
           (max, p) => Math.max(max, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
           0
         );
+        const maxLocalCachedProdTs = hasLocalCatalogChanges()
+          ? persistedProducts.reduce(
+              (max, p) => Math.max(max, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
+              0
+            )
+          : 0;
         const maxRemoteProdTs = firestoreProducts.reduce(
           (max, p) => Math.max(max, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
           0
         );
         const useFirestoreProducts =
           firestoreProducts.length > 0 &&
+          (!hasLocalCatalogChanges() || maxRemoteProdTs > maxLocalCachedProdTs) &&
           (resolvedServerProducts.length === 0 ||
             maxRemoteProdTs > maxServerProdTs ||
             !serverCatalogModified);

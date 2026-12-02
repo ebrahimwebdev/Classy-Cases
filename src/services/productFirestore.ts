@@ -181,7 +181,9 @@ async function prepareProductPayload(
   uid: string,
   sortOrder: number,
   existingCreatedAt?: Timestamp | null,
-  existingCreatedAtIso?: string | null
+  existingCreatedAtIso?: string | null,
+  existingImage?: string | null,
+  existingGallery?: string[] | null
 ) {
   const safeId = sanitizeProductId(product.id);
   const safeTitle = (String(product.title || '').trim() || 'Phone Case').slice(0, 200);
@@ -196,14 +198,18 @@ async function prepareProductPayload(
       ? Math.round(((originalPrice - price) / originalPrice) * 100)
       : 0;
 
+  const compactedIncomingMain = await ensureFirestoreSafeImageUrl(product.image || '', {
+    maxChars: 240000,
+    maxDimension: 960,
+  });
+  const normalizedExistingMain = existingImage
+    ? normalizeImageUrlForFirestore(existingImage)
+    : '';
   const compactedMain =
-    (await ensureFirestoreSafeImageUrl(product.image || '', {
-      maxChars: 240000,
-      maxDimension: 960,
-    })) || FALLBACK_PRODUCT_IMAGE;
+    compactedIncomingMain || normalizedExistingMain || FALLBACK_PRODUCT_IMAGE;
 
   const rawGallery = Array.isArray(product.galleryImages) ? product.galleryImages.slice(0, 4) : [];
-  const compactedGallery = (
+  const compactedIncomingGallery = (
     await Promise.all(
       rawGallery.map((img) =>
         ensureFirestoreSafeImageUrl(img, {
@@ -213,6 +219,15 @@ async function prepareProductPayload(
       )
     )
   ).filter((g) => g.length > 0 && g.length <= 160000);
+  const compactedGallery =
+    compactedIncomingGallery.length > 0 || compactedIncomingMain
+      ? compactedIncomingGallery
+      : Array.isArray(existingGallery)
+        ? existingGallery
+            .map((g) => normalizeImageUrlForFirestore(g))
+            .filter((g) => g.length > 0 && g.length <= 160000)
+            .slice(0, 4)
+        : [];
 
   const nowMs =
     typeof product.updatedAtMs === 'number' &&
@@ -344,18 +359,29 @@ export async function saveProductToFirestore(
   try {
     const existingSnap = await getDoc(ref);
     const existingData = existingSnap.exists()
-      ? (existingSnap.data() as { createdAt?: Timestamp; createdAtIso?: string })
+      ? (existingSnap.data() as {
+          createdAt?: Timestamp;
+          createdAtIso?: string;
+          image?: string;
+          galleryImages?: string[];
+        })
       : null;
     const existingCreatedAt = existingData?.createdAt ?? null;
     const existingCreatedAtIso =
       typeof existingData?.createdAtIso === 'string' ? existingData.createdAtIso : null;
+    const existingImage = typeof existingData?.image === 'string' ? existingData.image : null;
+    const existingGallery = Array.isArray(existingData?.galleryImages)
+      ? existingData.galleryImages
+      : null;
 
     const payload = await prepareProductPayload(
       { ...product, id: safeId },
       currentUser.uid,
       sortOrder,
       existingCreatedAt,
-      existingCreatedAtIso
+      existingCreatedAtIso,
+      existingImage,
+      existingGallery
     );
     await setDoc(ref, payload);
     return {
@@ -398,11 +424,24 @@ export async function syncProductsToFirestore(
     const existingSnap = await getDocs(collection(db, PRODUCTS_COLLECTION));
     const existingCreatedMap = new Map<string, Timestamp>();
     const existingCreatedIsoMap = new Map<string, string>();
+    const existingImageMap = new Map<string, string>();
+    const existingGalleryMap = new Map<string, string[]>();
     existingSnap.docs.forEach((d) => {
-      const data = d.data() as { createdAt?: Timestamp; createdAtIso?: string };
+      const data = d.data() as {
+        createdAt?: Timestamp;
+        createdAtIso?: string;
+        image?: string;
+        galleryImages?: string[];
+      };
       if (data.createdAt) existingCreatedMap.set(d.id, data.createdAt);
       if (typeof data.createdAtIso === 'string' && data.createdAtIso) {
         existingCreatedIsoMap.set(d.id, data.createdAtIso);
+      }
+      if (typeof data.image === 'string' && data.image) {
+        existingImageMap.set(d.id, data.image);
+      }
+      if (Array.isArray(data.galleryImages) && data.galleryImages.length > 0) {
+        existingGalleryMap.set(d.id, data.galleryImages);
       }
     });
 
@@ -416,7 +455,9 @@ export async function syncProductsToFirestore(
           currentUser.uid,
           index,
           existingCreatedMap.get(safeId) || null,
-          existingCreatedIsoMap.get(safeId) || null
+          existingCreatedIsoMap.get(safeId) || null,
+          existingImageMap.get(safeId) || null,
+          existingGalleryMap.get(safeId) || null
         );
       })
     );

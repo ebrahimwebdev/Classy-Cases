@@ -4,7 +4,7 @@ const DB_NAME = 'classy_cases_catalog_idb_v1';
 const STORE_NAME = 'catalog_snapshots';
 const SNAPSHOT_KEY = 'products_v1';
 
-interface CatalogIdbSnapshot {
+export interface CatalogIdbSnapshot {
   products: Product[];
   hasLocalChanges: boolean;
   updatedAt: string;
@@ -12,6 +12,16 @@ interface CatalogIdbSnapshot {
 
 function hasIndexedDb(): boolean {
   return typeof window !== 'undefined' && typeof window.indexedDB !== 'undefined';
+}
+
+function hasResolvedImageValue(val: unknown): val is string {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  return (
+    trimmed.length > 0 &&
+    !trimmed.startsWith('ls-img://') &&
+    !trimmed.startsWith('idb-img://')
+  );
 }
 
 function openCatalogDb(): Promise<IDBDatabase | null> {
@@ -44,12 +54,49 @@ export async function saveCatalogSnapshotToIdb(
     await new Promise<void>((resolve) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
-      const payload: CatalogIdbSnapshot = {
-        products,
-        hasLocalChanges,
-        updatedAt: new Date().toISOString(),
+
+      const finishWrite = (existingMap: Map<string, Product>) => {
+        const mergedProducts = products.map((product) => {
+          const prev = existingMap.get(product.id);
+          const nextImage = hasResolvedImageValue(product.image)
+            ? product.image
+            : prev && hasResolvedImageValue(prev.image)
+              ? prev.image
+              : '';
+          const nextGallery =
+            Array.isArray(product.galleryImages) && product.galleryImages.length > 0
+              ? product.galleryImages
+              : prev?.galleryImages;
+          return {
+            ...product,
+            image: nextImage,
+            ...(nextGallery !== undefined ? { galleryImages: nextGallery } : {}),
+          };
+        });
+
+        const payload: CatalogIdbSnapshot = {
+          products: mergedProducts,
+          hasLocalChanges,
+          updatedAt: new Date().toISOString(),
+        };
+        store.put(payload, SNAPSHOT_KEY);
       };
-      store.put(payload, SNAPSHOT_KEY);
+
+      const needsExistingLookup = products.some((p) => !hasResolvedImageValue(p.image));
+      if (needsExistingLookup) {
+        const getReq = store.get(SNAPSHOT_KEY);
+        getReq.onsuccess = () => {
+          const prevSnap = getReq.result as Partial<CatalogIdbSnapshot> | undefined;
+          const prevMap = new Map<string, Product>(
+            Array.isArray(prevSnap?.products) ? prevSnap.products.map((p) => [p.id, p]) : []
+          );
+          finishWrite(prevMap);
+        };
+        getReq.onerror = () => finishWrite(new Map());
+      } else {
+        finishWrite(new Map());
+      }
+
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
       tx.onabort = () => resolve();

@@ -2,19 +2,15 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowUpRight,
   Bell,
-  Check,
   CheckCheck,
   Clock,
-  Copy,
   Database,
   Loader2,
   PanelRightOpen,
-  ShieldAlert,
   ShoppingBag,
   UserPlus,
   X,
 } from 'lucide-react';
-import { formatFirebaseAuthError } from '../context/FirebaseAuthContext';
 import type { AdminCustomerActivityEvent } from '../services/adminActivityService';
 
 type ActivityFilter = 'all' | 'registration' | 'order';
@@ -36,24 +32,6 @@ function formatRelativeTime(timestampMs: number): string {
   } catch {
     return 'Recently';
   }
-}
-
-export function getFriendlyActivityError(rawMessage: string): string {
-  if (
-    rawMessage.includes('Missing or insufficient permissions') ||
-    rawMessage.includes('permission-denied')
-  ) {
-    return 'Firestore permissions are required to stream customer registrations and live orders. Sign in with a verified admin Google account and ensure firestore.rules are published.';
-  }
-  if (rawMessage.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(rawMessage) as { error?: string };
-      if (parsed.error) return parsed.error;
-    } catch {
-      // fallback to raw message
-    }
-  }
-  return rawMessage || 'Unable to stream live customer activity from Firestore.';
 }
 
 interface ActivityFeedListProps {
@@ -193,57 +171,30 @@ interface AdminRecentActivityPanelProps {
   events: AdminCustomerActivityEvent[];
   unreadIds: Set<string>;
   firebaseConnected: boolean;
-  authLoading: boolean;
   loading: boolean;
   errorMessage: string;
   lastSyncedAt: string | null;
   onSelectEvent: (event: AdminCustomerActivityEvent) => void;
   onMarkAllRead: () => void;
   onOpenSidebar: () => void;
-  onConnectGoogleAdmin: () => Promise<void>;
 }
 
 export function AdminRecentActivityPanel({
   events,
   unreadIds,
   firebaseConnected,
-  authLoading,
   loading,
   errorMessage,
   lastSyncedAt,
   onSelectEvent,
   onMarkAllRead,
   onOpenSidebar,
-  onConnectGoogleAdmin,
 }: AdminRecentActivityPanelProps) {
   const [filter, setFilter] = useState<ActivityFilter>('all');
-  const [connecting, setConnecting] = useState(false);
-  const [connectError, setConnectError] = useState('');
-  const [copiedDomain, setCopiedDomain] = useState(false);
 
   const registrationCount = events.filter((e) => e.type === 'registration').length;
   const orderCount = events.filter((e) => e.type === 'order').length;
   const unreadCount = unreadIds.size;
-
-  async function handleConnect() {
-    setConnecting(true);
-    setConnectError('');
-    try {
-      await onConnectGoogleAdmin();
-    } catch (err) {
-      setConnectError(formatFirebaseAuthError(err));
-    } finally {
-      setConnecting(false);
-    }
-  }
-
-  function handleCopyDomain() {
-    if (typeof window === 'undefined' || !navigator.clipboard) return;
-    void navigator.clipboard.writeText(window.location.hostname).then(() => {
-      setCopiedDomain(true);
-      window.setTimeout(() => setCopiedDomain(false), 2000);
-    });
-  }
 
   return (
     <section
@@ -358,14 +309,12 @@ interface AdminRecentActivityDrawerProps {
   events: AdminCustomerActivityEvent[];
   unreadIds: Set<string>;
   firebaseConnected: boolean;
-  authLoading: boolean;
   loading: boolean;
   errorMessage: string;
   lastSyncedAt: string | null;
   onClose: () => void;
   onSelectEvent: (event: AdminCustomerActivityEvent) => void;
   onMarkAllRead: () => void;
-  onConnectGoogleAdmin: () => Promise<void>;
 }
 
 export function AdminRecentActivityDrawer({
@@ -373,19 +322,14 @@ export function AdminRecentActivityDrawer({
   events,
   unreadIds,
   firebaseConnected,
-  authLoading,
   loading,
   errorMessage,
   lastSyncedAt,
   onClose,
   onSelectEvent,
   onMarkAllRead,
-  onConnectGoogleAdmin,
 }: AdminRecentActivityDrawerProps) {
   const [filter, setFilter] = useState<ActivityFilter>('all');
-  const [connecting, setConnecting] = useState(false);
-  const [connectError, setConnectError] = useState('');
-  const [copiedDomain, setCopiedDomain] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -401,26 +345,6 @@ export function AdminRecentActivityDrawer({
   const registrationCount = events.filter((e) => e.type === 'registration').length;
   const orderCount = events.filter((e) => e.type === 'order').length;
   const unreadCount = unreadIds.size;
-
-  async function handleConnect() {
-    setConnecting(true);
-    setConnectError('');
-    try {
-      await onConnectGoogleAdmin();
-    } catch (err) {
-      setConnectError(formatFirebaseAuthError(err));
-    } finally {
-      setConnecting(false);
-    }
-  }
-
-  function handleCopyDomain() {
-    if (typeof window === 'undefined' || !navigator.clipboard) return;
-    void navigator.clipboard.writeText(window.location.hostname).then(() => {
-      setCopiedDomain(true);
-      window.setTimeout(() => setCopiedDomain(false), 2000);
-    });
-  }
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label="Recent Customer Activity Sidebar">

@@ -101,7 +101,8 @@ async function buildValidatedCategoryPayload(
   uid: string,
   sortOrder: number,
   existingCreatedAt?: Timestamp | null,
-  validParentIds?: Set<string>
+  validParentIds?: Set<string>,
+  existingImage?: string | null
 ) {
   const safeId = sanitizeCategoryId(category.id);
   const safeName = (String(category.name || '').trim() || 'Category').slice(0, 100);
@@ -115,14 +116,23 @@ async function buildValidatedCategoryPayload(
       ? candidateParentId
       : '';
 
-  const compressedImage = await ensureFirestoreSafeImageUrl(category.image || '', {
-    maxChars: 240000,
-    maxDimension: 640,
-  });
+  const rawIncomingImage = typeof category.image === 'string' ? category.image.trim() : '';
+  const isUnresolvedRef =
+    rawIncomingImage.startsWith('ls-img://') || rawIncomingImage.startsWith('idb-img://');
+  const compressedImage = isUnresolvedRef
+    ? ''
+    : await ensureFirestoreSafeImageUrl(rawIncomingImage, {
+        maxChars: 240000,
+        maxDimension: 640,
+      });
+  const preservedExisting =
+    isUnresolvedRef && existingImage && isSafeCategoryImageUrl(existingImage)
+      ? existingImage.slice(0, 300000)
+      : '';
   const safeImage =
     compressedImage && isSafeCategoryImageUrl(compressedImage)
       ? compressedImage.slice(0, 300000)
-      : '';
+      : preservedExisting;
 
   return {
     id: safeId,
@@ -207,9 +217,11 @@ export async function saveCategoryToFirestore(
     if (chain.length === 1) {
       const ref = doc(db, CATEGORIES_COLLECTION, safeId);
       const existingSnap = await getDoc(ref);
-      const existingCreatedAt = existingSnap.exists()
-        ? ((existingSnap.data() as { createdAt?: Timestamp }).createdAt ?? null)
+      const existingData = existingSnap.exists()
+        ? (existingSnap.data() as { createdAt?: Timestamp; image?: string })
         : null;
+      const existingCreatedAt = existingData?.createdAt ?? null;
+      const existingImage = typeof existingData?.image === 'string' ? existingData.image : null;
 
       let validParentIds: Set<string> | undefined;
       if (category.parentId) {
@@ -227,7 +239,8 @@ export async function saveCategoryToFirestore(
         currentUser.uid,
         sortOrder,
         existingCreatedAt,
-        validParentIds
+        validParentIds,
+        existingImage
       );
       await setDoc(ref, payload);
       return { ...category, id: safeId, image: payload.image, parentId: payload.parentId };
@@ -330,21 +343,25 @@ export async function syncCategoriesToFirestore(categories: Category[]): Promise
   try {
     const existingSnap = await getDocs(collection(db, CATEGORIES_COLLECTION));
     const existingCreatedMap = new Map<string, Timestamp>();
+    const existingImageMap = new Map<string, string>();
     existingSnap.docs.forEach((d) => {
-      const data = d.data() as { createdAt?: Timestamp };
+      const data = d.data() as { createdAt?: Timestamp; image?: string };
       if (data.createdAt) existingCreatedMap.set(d.id, data.createdAt);
+      if (typeof data.image === 'string' && data.image) existingImageMap.set(d.id, data.image);
     });
 
     const payloads = await Promise.all(
       ordered.map((cat, i) => {
         const safeId = sanitizeCategoryId(cat.id);
         const existingCreatedAt = existingCreatedMap.get(safeId) ?? null;
+        const existingImage = existingImageMap.get(safeId) ?? null;
         return buildValidatedCategoryPayload(
           { ...cat, id: safeId },
           currentUser.uid,
           i,
           existingCreatedAt,
-          validIds
+          validIds,
+          existingImage
         );
       })
     );

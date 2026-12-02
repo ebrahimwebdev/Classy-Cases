@@ -13,11 +13,20 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import type { Product } from '../types';
-import { compressDataUrlToLimit, normalizeImageUrlForFirestore } from '../utils/imageCompress';
+import {
+  ensureFirestoreSafeImageUrl,
+  normalizeImageUrlForFirestore,
+} from '../utils/imageCompress';
 
 const PRODUCTS_COLLECTION = 'products';
 const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const FALLBACK_PRODUCT_IMAGE = '/src/assets/images/case_magsafe_frosted_gold_1795455910914.jpg';
+
+function clampFinite(value: unknown, min: number, max: number, fallback: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, num));
+}
 
 function stripUndefinedDeep<T>(value: T): T {
   if (Array.isArray(value)) {
@@ -171,15 +180,16 @@ async function prepareProductPayload(
   product: Product,
   uid: string,
   sortOrder: number,
-  existingCreatedAt?: Timestamp | null
+  existingCreatedAt?: Timestamp | null,
+  existingCreatedAtIso?: string | null
 ) {
   const safeId = sanitizeProductId(product.id);
-  const safeTitle = (product.title.trim() || 'Phone Case').slice(0, 200);
+  const safeTitle = (String(product.title || '').trim() || 'Phone Case').slice(0, 200);
   const safeSlug = sanitizeProductSlug(product.slug || '', safeTitle);
-  const price = Math.max(0, Math.min(10000000, Number(product.price) || 0));
+  const price = clampFinite(product.price, 0, 10000000, 0);
   const originalPrice = Math.max(
     price,
-    Math.min(10000000, Number(product.originalPrice) || price)
+    clampFinite(product.originalPrice, 0, 10000000, price)
   );
   const discountPercent =
     originalPrice > price
@@ -187,7 +197,7 @@ async function prepareProductPayload(
       : 0;
 
   const compactedMain =
-    (await compressDataUrlToLimit(product.image || '', {
+    (await ensureFirestoreSafeImageUrl(product.image || '', {
       maxChars: 240000,
       maxDimension: 960,
     })) || FALLBACK_PRODUCT_IMAGE;
@@ -196,7 +206,7 @@ async function prepareProductPayload(
   const compactedGallery = (
     await Promise.all(
       rawGallery.map((img) =>
-        compressDataUrlToLimit(img, {
+        ensureFirestoreSafeImageUrl(img, {
           maxChars: 130000,
           maxDimension: 840,
         })
@@ -205,16 +215,26 @@ async function prepareProductPayload(
   ).filter((g) => g.length > 0 && g.length <= 160000);
 
   const nowMs =
-    typeof product.updatedAtMs === 'number' && product.updatedAtMs > 0
-      ? product.updatedAtMs
+    typeof product.updatedAtMs === 'number' &&
+    Number.isFinite(product.updatedAtMs) &&
+    product.updatedAtMs > 0
+      ? Math.round(product.updatedAtMs)
       : Date.now();
+
+  const resolvedCreatedAtIso = (
+    existingCreatedAtIso ||
+    product.createdAt ||
+    new Date().toISOString()
+  )
+    .toString()
+    .slice(0, 64);
 
   return stripUndefinedDeep({
     id: safeId,
     title: safeTitle,
     slug: safeSlug,
-    category: (product.category?.trim() || 'Motorola').slice(0, 100),
-    brand: (product.brand || '').trim().slice(0, 100),
+    category: (String(product.category || '').trim() || 'Motorola').slice(0, 100),
+    brand: String(product.brand || '').trim().slice(0, 100),
     alsoShowIn: Array.isArray(product.alsoShowIn)
       ? product.alsoShowIn.map((c) => String(c).trim().slice(0, 100)).filter(Boolean).slice(0, 20)
       : [],
@@ -232,50 +252,47 @@ async function prepareProductPayload(
       : [],
     variants: Array.isArray(product.variants)
       ? product.variants.slice(0, 50).map((v, idx) => ({
-          id: String(v.id || `var-${idx + 1}`).trim().slice(0, 64),
+          id: String(v.id || `var-${idx + 1}`).trim().slice(0, 64) || `var-${idx + 1}`,
           label: String(v.label || '').trim().slice(0, 120),
           sku: String(v.sku || '').trim().slice(0, 80),
-          price: Math.max(0, Number(v.price) || price),
-          stock: Math.max(0, Math.floor(Number(v.stock) || 0)),
+          price: clampFinite(v.price, 0, 10000000, price),
+          stock: Math.floor(clampFinite(v.stock, 0, 1000000, 0)),
           active: v.active !== false,
         }))
       : [],
     price,
     originalPrice,
-    costPrice: Math.max(0, Math.min(10000000, Number(product.costPrice) || 0)),
-    discountPercent,
-    stock: Math.max(0, Math.min(1000000, Math.floor(Number(product.stock) || 0))),
-    lowStockThreshold: Math.max(
-      0,
-      Math.min(100000, Math.floor(Number(product.lowStockThreshold ?? 5) || 5))
-    ),
+    costPrice: clampFinite(product.costPrice, 0, 10000000, 0),
+    discountPercent: Math.min(100, Math.max(0, discountPercent)),
+    stock: Math.floor(clampFinite(product.stock, 0, 1000000, 0)),
+    lowStockThreshold: Math.floor(clampFinite(product.lowStockThreshold ?? 5, 0, 100000, 5)),
     trackStock: product.trackStock !== false,
     preOrderMode:
       product.preOrderMode === 'allow' || product.preOrderMode === 'disallow'
         ? product.preOrderMode
         : 'store_default',
-    sku: (product.sku || '').trim().slice(0, 80),
+    sku: String(product.sku || '').trim().slice(0, 80),
     image: compactedMain.slice(0, 320000),
     galleryImages: compactedGallery,
-    shortDescription: (product.shortDescription || '').trim().slice(0, 600),
-    description: (product.description || '').trim().slice(0, 4000),
+    shortDescription: String(product.shortDescription || '').trim().slice(0, 600),
+    description: String(product.description || '').trim().slice(0, 4000),
     requiresShipping: product.requiresShipping !== false,
-    weightKg: Math.max(0, Math.min(500, Number(product.weightKg ?? 0.5) || 0.5)),
-    shippingClass: (product.shippingClass || 'No class').trim().slice(0, 80),
+    weightKg: clampFinite(product.weightKg ?? 0.5, 0, 500, 0.5),
+    shippingClass: String(product.shippingClass || 'No class').trim().slice(0, 80),
     specifications: Array.isArray(product.specifications)
       ? product.specifications.slice(0, 30).map((s) => ({
           label: String(s.label || '').trim().slice(0, 100),
           value: String(s.value || '').trim().slice(0, 300),
         }))
       : [],
-    customerPrompt: (product.customerPrompt || '').trim().slice(0, 300),
-    seoTitle: (product.seoTitle || '').trim().slice(0, 200),
-    seoDescription: (product.seoDescription || '').trim().slice(0, 400),
+    customerPrompt: String(product.customerPrompt || '').trim().slice(0, 300),
+    seoTitle: String(product.seoTitle || '').trim().slice(0, 200),
+    seoDescription: String(product.seoDescription || '').trim().slice(0, 400),
     active: product.active !== false,
     featured: Boolean(product.featured),
-    createdAtIso: (product.createdAt || new Date().toISOString()).slice(0, 64),
-    sortOrder: Math.min(10000, Math.max(0, Math.round(Number(sortOrder) || 0))),
-    updatedAtMs: nowMs,
+    createdAtIso: resolvedCreatedAtIso,
+    sortOrder: Math.round(clampFinite(sortOrder, 0, 10000, 0)),
+    updatedAtMs: Math.max(0, nowMs),
     createdAt: existingCreatedAt || serverTimestamp(),
     updatedAt: serverTimestamp(),
     updatedByUid: uid,
@@ -326,15 +343,19 @@ export async function saveProductToFirestore(
 
   try {
     const existingSnap = await getDoc(ref);
-    const existingCreatedAt = existingSnap.exists()
-      ? ((existingSnap.data() as { createdAt?: Timestamp }).createdAt ?? null)
+    const existingData = existingSnap.exists()
+      ? (existingSnap.data() as { createdAt?: Timestamp; createdAtIso?: string })
       : null;
+    const existingCreatedAt = existingData?.createdAt ?? null;
+    const existingCreatedAtIso =
+      typeof existingData?.createdAtIso === 'string' ? existingData.createdAtIso : null;
 
     const payload = await prepareProductPayload(
       { ...product, id: safeId },
       currentUser.uid,
       sortOrder,
-      existingCreatedAt
+      existingCreatedAt,
+      existingCreatedAtIso
     );
     await setDoc(ref, payload);
     return {
@@ -376,9 +397,13 @@ export async function syncProductsToFirestore(
   try {
     const existingSnap = await getDocs(collection(db, PRODUCTS_COLLECTION));
     const existingCreatedMap = new Map<string, Timestamp>();
+    const existingCreatedIsoMap = new Map<string, string>();
     existingSnap.docs.forEach((d) => {
-      const ts = (d.data() as { createdAt?: Timestamp }).createdAt;
-      if (ts) existingCreatedMap.set(d.id, ts);
+      const data = d.data() as { createdAt?: Timestamp; createdAtIso?: string };
+      if (data.createdAt) existingCreatedMap.set(d.id, data.createdAt);
+      if (typeof data.createdAtIso === 'string' && data.createdAtIso) {
+        existingCreatedIsoMap.set(d.id, data.createdAtIso);
+      }
     });
 
     const keepIds = new Set<string>();
@@ -390,7 +415,8 @@ export async function syncProductsToFirestore(
           { ...product, id: safeId },
           currentUser.uid,
           index,
-          existingCreatedMap.get(safeId) || null
+          existingCreatedMap.get(safeId) || null,
+          existingCreatedIsoMap.get(safeId) || null
         );
       })
     );

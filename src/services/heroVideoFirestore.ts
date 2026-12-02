@@ -484,9 +484,26 @@ export async function saveHeroConfigToFirestore(config: HeroPlaybackConfig): Pro
   }
 
   const path = `${HERO_CONFIG_COLLECTION}/${HERO_CONFIG_DOC_ID}`;
+  const mobileLayoutPayload: HeroMobileLayoutConfig = {
+    position:
+      config.mobileLayout?.position === 'center' || config.mobileLayout?.position === 'top-left'
+        ? config.mobileLayout.position
+        : 'bottom-left',
+    textSize:
+      config.mobileLayout?.textSize === 'sm' || config.mobileLayout?.textSize === 'md'
+        ? config.mobileLayout.textSize
+        : 'xs',
+    showKicker: Boolean(config.mobileLayout?.showKicker),
+    showDescription: Boolean(config.mobileLayout?.showDescription),
+    showExploreButton: config.mobileLayout?.showExploreButton !== false,
+    showProductButton: Boolean(config.mobileLayout?.showProductButton),
+    showArrows: Boolean(config.mobileLayout?.showArrows),
+  };
+
   const payload = {
     activeSlideId: config.activeSlideId.trim().slice(0, 64),
     autoAdvanceSeconds: Math.min(30, Math.max(3, Math.round(Number(config.autoAdvanceSeconds) || 9))),
+    mobileLayout: mobileLayoutPayload,
     updatedAt: serverTimestamp(),
     updatedByUid: currentUser.uid,
   };
@@ -496,7 +513,7 @@ export async function saveHeroConfigToFirestore(config: HeroPlaybackConfig): Pro
     return {
       activeSlideId: payload.activeSlideId,
       autoAdvanceSeconds: payload.autoAdvanceSeconds,
-      mobileLayout: config.mobileLayout || DEFAULT_HERO_MOBILE_LAYOUT,
+      mobileLayout: mobileLayoutPayload,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);

@@ -14,14 +14,18 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import type { Category } from '../types';
 import { buildHierarchicalCategories } from '../utils/categoryTree';
+import {
+  ensureFirestoreSafeImageUrl,
+  normalizeImageUrlForFirestore,
+} from '../utils/imageCompress';
 
 const CATEGORIES_COLLECTION = 'categories';
 const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
-const DATA_IMAGE_PATTERN =
+const CATEGORY_DATA_IMAGE_PATTERN =
   /^data:image\/(png|jpeg|jpg|webp|gif|avif|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/=]+$/;
 
 export function sanitizeCategoryId(rawId: string): string {
-  const cleaned = rawId
+  const cleaned = (rawId || '')
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
@@ -31,7 +35,7 @@ export function sanitizeCategoryId(rawId: string): string {
 }
 
 export function sanitizeCategorySlug(rawSlug: string, fallbackName: string): string {
-  const source = rawSlug.trim() || fallbackName.trim();
+  const source = (rawSlug || '').trim() || (fallbackName || '').trim();
   const cleaned = source
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
@@ -41,15 +45,15 @@ export function sanitizeCategorySlug(rawSlug: string, fallbackName: string): str
 }
 
 export function isSafeCategoryImageUrl(url: string): boolean {
-  const trimmed = url.trim();
-  if (!trimmed) return true;
-  if (trimmed.length > 300000) return false;
+  const normalized = normalizeImageUrlForFirestore(url || '');
+  if (!normalized) return true;
+  if (normalized.length > 300000) return false;
   return (
-    trimmed.startsWith('https://') ||
-    trimmed.startsWith('/src/assets/images/') ||
-    trimmed.startsWith('/assets/') ||
-    trimmed.startsWith('/media/') ||
-    DATA_IMAGE_PATTERN.test(trimmed)
+    normalized.startsWith('https://') ||
+    normalized.startsWith('/src/assets/images/') ||
+    normalized.startsWith('/assets/') ||
+    normalized.startsWith('/media/') ||
+    CATEGORY_DATA_IMAGE_PATTERN.test(normalized)
   );
 }
 
@@ -60,7 +64,10 @@ function normalizeBrandKey(val: unknown): Category['brandKey'] {
   return 'custom';
 }
 
-function normalizeCategoryDoc(id: string, data: Record<string, unknown>): Category & { sortOrder: number } {
+function normalizeCategoryDoc(
+  id: string,
+  data: Record<string, unknown>
+): Category & { sortOrder: number } {
   const name =
     typeof data.name === 'string' && data.name.trim() ? data.name.trim() : 'Category';
   const slug =
@@ -89,22 +96,33 @@ function normalizeCategoryDoc(id: string, data: Record<string, unknown>): Catego
   };
 }
 
-function buildValidatedCategoryPayload(
+async function buildValidatedCategoryPayload(
   category: Category,
   uid: string,
   sortOrder: number,
-  existingCreatedAt?: Timestamp | null
+  existingCreatedAt?: Timestamp | null,
+  validParentIds?: Set<string>
 ) {
   const safeId = sanitizeCategoryId(category.id);
-  const safeName = (category.name.trim() || 'Category').slice(0, 100);
+  const safeName = (String(category.name || '').trim() || 'Category').slice(0, 100);
   const safeSlug = sanitizeCategorySlug(category.slug || '', safeName);
-  const rawParentId = (category.parentId || '').trim();
+  const rawParentId = String(category.parentId || '').trim();
+  const candidateParentId = rawParentId ? sanitizeCategoryId(rawParentId) : '';
   const safeParentId =
-    rawParentId && sanitizeCategoryId(rawParentId) !== safeId
-      ? sanitizeCategoryId(rawParentId)
+    candidateParentId &&
+    candidateParentId !== safeId &&
+    (!validParentIds || validParentIds.has(candidateParentId))
+      ? candidateParentId
       : '';
-  const rawImage = (category.image || '').trim();
-  const safeImage = isSafeCategoryImageUrl(rawImage) ? rawImage.slice(0, 300000) : '';
+
+  const compressedImage = await ensureFirestoreSafeImageUrl(category.image || '', {
+    maxChars: 240000,
+    maxDimension: 640,
+  });
+  const safeImage =
+    compressedImage && isSafeCategoryImageUrl(compressedImage)
+      ? compressedImage.slice(0, 300000)
+      : '';
 
   return {
     id: safeId,
@@ -114,12 +132,12 @@ function buildValidatedCategoryPayload(
     featured: category.featured !== false,
     active: category.active !== false,
     parentId: safeParentId,
-    description: (category.description || '').trim().slice(0, 1000),
-    googleCategory: (category.googleCategory || '').trim().slice(0, 200),
-    seoTitle: (category.seoTitle || '').trim().slice(0, 160),
-    seoDescription: (category.seoDescription || '').trim().slice(0, 320),
+    description: String(category.description || '').trim().slice(0, 1000),
+    googleCategory: String(category.googleCategory || '').trim().slice(0, 200),
+    seoTitle: String(category.seoTitle || '').trim().slice(0, 160),
+    seoDescription: String(category.seoDescription || '').trim().slice(0, 320),
     image: safeImage,
-    shippingClass: (category.shippingClass || 'No class').trim().slice(0, 80),
+    shippingClass: String(category.shippingClass || 'No class').trim().slice(0, 80),
     sortOrder: Math.min(1000, Math.max(0, Math.round(Number(sortOrder) || 0))),
     isDefault: Boolean(category.isDefault),
     createdAt: existingCreatedAt || serverTimestamp(),
@@ -174,7 +192,6 @@ export async function saveCategoryToFirestore(
   const path = `${CATEGORIES_COLLECTION}/${safeId}`;
 
   try {
-    // Collect missing ancestor chain if creating/updating a sub-category whose parent isn't in Firestore yet
     const byId = new Map(allCategories.map((c) => [c.id, c]));
     const chain: Category[] = [category];
     const visited = new Set<string>([category.id]);
@@ -193,17 +210,34 @@ export async function saveCategoryToFirestore(
       const existingCreatedAt = existingSnap.exists()
         ? ((existingSnap.data() as { createdAt?: Timestamp }).createdAt ?? null)
         : null;
-      const payload = buildValidatedCategoryPayload(
+
+      let validParentIds: Set<string> | undefined;
+      if (category.parentId) {
+        const safeParentId = sanitizeCategoryId(category.parentId);
+        if (safeParentId && safeParentId !== safeId) {
+          const parentSnap = await getDoc(doc(db, CATEGORIES_COLLECTION, safeParentId));
+          validParentIds = parentSnap.exists() ? new Set([safeParentId]) : new Set();
+        } else {
+          validParentIds = new Set();
+        }
+      }
+
+      const payload = await buildValidatedCategoryPayload(
         { ...category, id: safeId },
         currentUser.uid,
         sortOrder,
-        existingCreatedAt
+        existingCreatedAt,
+        validParentIds
       );
       await setDoc(ref, payload);
-      return { ...category, id: safeId };
+      return { ...category, id: safeId, image: payload.image, parentId: payload.parentId };
     }
 
+    const validIdsInChain = new Set(chain.map((c) => sanitizeCategoryId(c.id)));
     const batch = writeBatch(db);
+    let savedImage = category.image;
+    let savedParentId = category.parentId;
+
     for (let i = 0; i < chain.length; i += 1) {
       const item = chain[i];
       const itemId = sanitizeCategoryId(item.id);
@@ -211,7 +245,6 @@ export async function saveCategoryToFirestore(
       const snap = await getDoc(itemRef);
       const isTarget = item.id === category.id;
       if (!isTarget && snap.exists()) {
-        // Parent brand already exists in Firestore; no rewrite needed
         continue;
       }
       const existingCreatedAt = snap.exists()
@@ -220,16 +253,21 @@ export async function saveCategoryToFirestore(
       const orderIndex = isTarget
         ? sortOrder
         : Math.max(0, allCategories.findIndex((c) => c.id === item.id));
-      const payload = buildValidatedCategoryPayload(
+      const payload = await buildValidatedCategoryPayload(
         { ...item, id: itemId },
         currentUser.uid,
         orderIndex,
-        existingCreatedAt
+        existingCreatedAt,
+        validIdsInChain
       );
+      if (isTarget) {
+        savedImage = payload.image;
+        savedParentId = payload.parentId;
+      }
       batch.set(itemRef, payload);
     }
     await batch.commit();
-    return { ...category, id: safeId };
+    return { ...category, id: safeId, image: savedImage, parentId: savedParentId };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -264,15 +302,13 @@ export async function deleteCategoryFromFirestore(
       const existingCreatedAt = childSnap.exists()
         ? ((childSnap.data() as { createdAt?: Timestamp }).createdAt ?? null)
         : null;
-      batch.set(
-        childRef,
-        buildValidatedCategoryPayload(
-          { ...child, id: childId },
-          currentUser.uid,
-          i,
-          existingCreatedAt
-        )
+      const payload = await buildValidatedCategoryPayload(
+        { ...child, id: childId },
+        currentUser.uid,
+        i,
+        existingCreatedAt
       );
+      batch.set(childRef, payload);
     }
 
     await batch.commit();
@@ -289,37 +325,47 @@ export async function syncCategoriesToFirestore(categories: Category[]): Promise
   if (categories.length === 0) return [];
 
   const ordered = buildHierarchicalCategories(categories).map((entry) => entry.category);
+  const validIds = new Set(ordered.map((c) => sanitizeCategoryId(c.id)));
 
   try {
     const existingSnaps = await Promise.all(
       ordered.map((cat) => getDoc(doc(db, CATEGORIES_COLLECTION, sanitizeCategoryId(cat.id))))
     );
 
-    const chunkSize = 400;
-    for (let start = 0; start < ordered.length; start += chunkSize) {
-      const batch = writeBatch(db);
-      const end = Math.min(ordered.length, start + chunkSize);
-      for (let i = start; i < end; i += 1) {
-        const cat = ordered[i];
+    const payloads = await Promise.all(
+      ordered.map((cat, i) => {
         const safeId = sanitizeCategoryId(cat.id);
         const snap = existingSnaps[i];
         const existingCreatedAt = snap?.exists()
           ? ((snap.data() as { createdAt?: Timestamp }).createdAt ?? null)
           : null;
-        batch.set(
-          doc(db, CATEGORIES_COLLECTION, safeId),
-          buildValidatedCategoryPayload(
-            { ...cat, id: safeId },
-            currentUser.uid,
-            i,
-            existingCreatedAt
-          )
+        return buildValidatedCategoryPayload(
+          { ...cat, id: safeId },
+          currentUser.uid,
+          i,
+          existingCreatedAt,
+          validIds
         );
+      })
+    );
+
+    const chunkSize = 400;
+    for (let start = 0; start < payloads.length; start += chunkSize) {
+      const batch = writeBatch(db);
+      const end = Math.min(payloads.length, start + chunkSize);
+      for (let i = start; i < end; i += 1) {
+        const payload = payloads[i];
+        batch.set(doc(db, CATEGORIES_COLLECTION, payload.id), payload);
       }
       await batch.commit();
     }
 
-    return ordered;
+    return ordered.map((cat, i) => ({
+      ...cat,
+      id: payloads[i].id,
+      image: payloads[i].image,
+      parentId: payloads[i].parentId,
+    }));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, CATEGORIES_COLLECTION);
   }

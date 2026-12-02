@@ -22,6 +22,7 @@ import type {
   PaymentStatus,
 } from '../types';
 import { isSafeCategoryImageUrl } from './categoryFirestore';
+import { normalizeImageUrlForFirestore } from '../utils/imageCompress';
 
 const ORDERS_COLLECTION = 'orders';
 const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
@@ -67,8 +68,11 @@ function normalizeDeliveryArea(val: unknown): Order['deliveryArea'] {
 }
 
 function sanitizeOrderItem(item: OrderItem) {
-  const rawImage = (item.image || '').trim();
-  const safeImage = isSafeCategoryImageUrl(rawImage) ? rawImage.slice(0, 300000) : '';
+  const normalizedImage = normalizeImageUrlForFirestore(item.image || '');
+  const safeImage =
+    normalizedImage && isSafeCategoryImageUrl(normalizedImage)
+      ? normalizedImage.slice(0, 300000)
+      : '';
   return {
     productId: (item.productId || 'case').trim().slice(0, 64) || 'case',
     title: (item.title || 'Phone Case').trim().slice(0, 200) || 'Phone Case',

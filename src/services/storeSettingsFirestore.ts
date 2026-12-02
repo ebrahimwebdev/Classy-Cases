@@ -7,7 +7,10 @@ import type {
   StorefrontPageConfig,
   StoreSettings,
 } from '../types';
-import { compressDataUrlToLimit, normalizeImageUrlForFirestore } from '../utils/imageCompress';
+import {
+  ensureFirestoreSafeImageUrl,
+  normalizeImageUrlForFirestore,
+} from '../utils/imageCompress';
 import { mergeFooterConfig, mergeHeaderConfig } from '../utils/headerFooterDefaults';
 import { mergeHomeCustomization } from '../utils/homeCustomizationDefaults';
 
@@ -48,6 +51,17 @@ export interface PublicStoreSettingsPayload {
     cod: { enabled: boolean; logoUrl?: string };
   };
   updatedAtMs?: number;
+}
+
+function clampFinite(value: unknown, min: number, max: number, fallback: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, num));
+}
+
+function safeStr(value: unknown, maxLen: number, fallback = ''): string {
+  if (typeof value !== 'string') return fallback;
+  return value.trim().slice(0, maxLen);
 }
 
 function stripUndefinedDeep<T>(value: T): T {
@@ -130,13 +144,14 @@ function normalizeAssetUrl(raw: unknown): string {
   return normalizeImageUrlForFirestore(raw);
 }
 
-async function prepareAssetUrlForCloud(raw: unknown, maxChars: number, maxDimension: number, preferPng = false): Promise<string> {
+async function prepareAssetUrlForCloud(
+  raw: unknown,
+  maxChars: number,
+  maxDimension: number,
+  preferPng = false
+): Promise<string> {
   if (typeof raw !== 'string' || !raw.trim()) return '';
-  const trimmed = raw.trim();
-  if (trimmed.startsWith('data:image/')) {
-    return compressDataUrlToLimit(trimmed, { maxChars, maxDimension, preferPng });
-  }
-  return normalizeImageUrlForFirestore(trimmed).slice(0, 1000);
+  return ensureFirestoreSafeImageUrl(raw, { maxChars, maxDimension, preferPng });
 }
 
 export function parsePublicDocToSettings(
@@ -452,19 +467,21 @@ export async function saveStoreSettingsToFirestore(
   }
 
   const nowMs =
-    typeof settings.updatedAtMs === 'number' && settings.updatedAtMs > 0
-      ? settings.updatedAtMs
+    typeof settings.updatedAtMs === 'number' &&
+    Number.isFinite(settings.updatedAtMs) &&
+    settings.updatedAtMs > 0
+      ? Math.round(settings.updatedAtMs)
       : Date.now();
 
   const [logoUrl, faviconUrl, bkashLogo, nagadLogo, cardLogo, codLogo, footerLogoUrl] =
     await Promise.all([
-      prepareAssetUrlForCloud(settings.logoUrl, 180000, 640, true),
-      prepareAssetUrlForCloud(settings.faviconUrl, 120000, 256, true),
-      prepareAssetUrlForCloud(settings.paymentGateways.bkash.logoUrl, 100000, 256, true),
-      prepareAssetUrlForCloud(settings.paymentGateways.nagad.logoUrl, 100000, 256, true),
-      prepareAssetUrlForCloud(settings.paymentGateways.card.logoUrl, 100000, 256, true),
-      prepareAssetUrlForCloud(settings.paymentGateways.cod.logoUrl, 100000, 256, true),
-      prepareAssetUrlForCloud(settings.footerConfig?.footerLogoUrl, 160000, 640, true),
+      prepareAssetUrlForCloud(settings.logoUrl, 140000, 600, true),
+      prepareAssetUrlForCloud(settings.faviconUrl, 70000, 192, true),
+      prepareAssetUrlForCloud(settings.paymentGateways.bkash.logoUrl, 60000, 220, true),
+      prepareAssetUrlForCloud(settings.paymentGateways.nagad.logoUrl, 60000, 220, true),
+      prepareAssetUrlForCloud(settings.paymentGateways.card.logoUrl, 60000, 220, true),
+      prepareAssetUrlForCloud(settings.paymentGateways.cod.logoUrl, 60000, 220, true),
+      prepareAssetUrlForCloud(settings.footerConfig?.footerLogoUrl, 140000, 600, true),
     ]);
 
   const rawHomeCustom = mergeHomeCustomization(settings.storefrontConfig?.homeCustomization);
@@ -472,7 +489,7 @@ export async function saveStoreSettingsToFirestore(
     rawHomeCustom.sections.map(async (section) => ({
       ...section,
       promoImageUrl: section.promoImageUrl
-        ? await prepareAssetUrlForCloud(section.promoImageUrl, 140000, 900, false)
+        ? await prepareAssetUrlForCloud(section.promoImageUrl, 90000, 800, false)
         : '',
     }))
   );
@@ -484,15 +501,15 @@ export async function saveStoreSettingsToFirestore(
       footerLogoUrl,
     },
     {
-      storeName: settings.storeName,
-      tagline: settings.tagline,
-      phone: settings.phone,
-      email: settings.email,
-      address: settings.address,
-      openingHours: settings.openingHours,
-      shippingInsideDhaka: settings.shippingInsideDhaka,
-      shippingOutsideDhaka: settings.shippingOutsideDhaka,
-      freeShippingThreshold: settings.freeShippingThreshold,
+      storeName: safeStr(settings.storeName, 120, 'Classy Cases') || 'Classy Cases',
+      tagline: safeStr(settings.tagline, 320),
+      phone: safeStr(settings.phone, 40),
+      email: safeStr(settings.email, 254),
+      address: safeStr(settings.address, 320),
+      openingHours: safeStr(settings.openingHours, 160),
+      shippingInsideDhaka: clampFinite(settings.shippingInsideDhaka, 0, 100000, 60),
+      shippingOutsideDhaka: clampFinite(settings.shippingOutsideDhaka, 0, 100000, 120),
+      freeShippingThreshold: clampFinite(settings.freeShippingThreshold, 0, 10000000, 1500),
     }
   );
 
@@ -506,8 +523,8 @@ export async function saveStoreSettingsToFirestore(
     checkoutRequireEmail: Boolean(settings.storefrontConfig?.checkoutRequireEmail),
     checkoutNoteEnabled: settings.storefrontConfig?.checkoutNoteEnabled !== false,
     thankYouHeadline:
-      settings.storefrontConfig?.thankYouHeadline || 'Thank you for your order!',
-    thankYouMessage: settings.storefrontConfig?.thankYouMessage || '',
+      safeStr(settings.storefrontConfig?.thankYouHeadline, 200) || 'Thank you for your order!',
+    thankYouMessage: safeStr(settings.storefrontConfig?.thankYouMessage, 600),
     reviewsEnabled: settings.storefrontConfig?.reviewsEnabled !== false,
     reviewsAutoApprove: settings.storefrontConfig?.reviewsAutoApprove !== false,
     homeReviewsOnlyFiveStar: settings.storefrontConfig?.homeReviewsOnlyFiveStar !== false,
@@ -515,31 +532,36 @@ export async function saveStoreSettingsToFirestore(
       ...rawHomeCustom,
       sections: compactedSections,
     },
-    sizeGuideTitle: settings.storefrontConfig?.sizeGuideTitle || 'Phone Model & Case Fit Guide',
-    sizeGuideNotes: settings.storefrontConfig?.sizeGuideNotes || '',
-    offerPageTitle: settings.storefrontConfig?.offerPageTitle || 'Flash Deals & Combo Offers',
-    offerPageBannerText: settings.storefrontConfig?.offerPageBannerText || '',
+    sizeGuideTitle:
+      safeStr(settings.storefrontConfig?.sizeGuideTitle, 200) || 'Phone Model & Case Fit Guide',
+    sizeGuideNotes: safeStr(settings.storefrontConfig?.sizeGuideNotes, 2000),
+    offerPageTitle:
+      safeStr(settings.storefrontConfig?.offerPageTitle, 200) || 'Flash Deals & Combo Offers',
+    offerPageBannerText: safeStr(settings.storefrontConfig?.offerPageBannerText, 400),
     popupOfferEnabled: Boolean(settings.storefrontConfig?.popupOfferEnabled),
-    popupOfferHeadline: settings.storefrontConfig?.popupOfferHeadline || '',
-    popupOfferCode: settings.storefrontConfig?.popupOfferCode || '',
+    popupOfferHeadline: safeStr(settings.storefrontConfig?.popupOfferHeadline, 200),
+    popupOfferCode: safeStr(settings.storefrontConfig?.popupOfferCode, 60),
   };
 
+  const safeStoreName = safeStr(settings.storeName, 120, 'Classy Cases') || 'Classy Cases';
+  const safeEmail = safeStr(settings.email, 254);
+
   const publicPayload = stripUndefinedDeep({
-    storeName: (settings.storeName.trim() || 'Classy Cases').slice(0, 120),
-    tagline: (settings.tagline || '').trim().slice(0, 320),
+    storeName: safeStoreName,
+    tagline: safeStr(settings.tagline, 320),
     logoUrl,
     faviconUrl,
-    orderPrefix: (settings.orderPrefix || '').trim().slice(0, 20),
+    orderPrefix: safeStr(settings.orderPrefix, 20),
     takePreOrders: settings.takePreOrders !== false,
-    phone: (settings.phone || '').trim().slice(0, 40),
-    email: (settings.email || '').trim().slice(0, 254),
-    address: (settings.address || '').trim().slice(0, 320),
-    openingHours: (settings.openingHours || '').trim().slice(0, 160),
-    shippingInsideDhaka: Math.max(0, Number(settings.shippingInsideDhaka) || 0),
-    shippingOutsideDhaka: Math.max(0, Number(settings.shippingOutsideDhaka) || 0),
-    freeShippingThreshold: Math.max(0, Number(settings.freeShippingThreshold) || 0),
-    seoTitle: (settings.seoTitle || '').trim().slice(0, 200),
-    seoDescription: (settings.seoDescription || '').trim().slice(0, 500),
+    phone: safeStr(settings.phone, 40),
+    email: safeEmail,
+    address: safeStr(settings.address, 320),
+    openingHours: safeStr(settings.openingHours, 160),
+    shippingInsideDhaka: clampFinite(settings.shippingInsideDhaka, 0, 100000, 60),
+    shippingOutsideDhaka: clampFinite(settings.shippingOutsideDhaka, 0, 100000, 120),
+    freeShippingThreshold: clampFinite(settings.freeShippingThreshold, 0, 10000000, 1500),
+    seoTitle: safeStr(settings.seoTitle, 200),
+    seoDescription: safeStr(settings.seoDescription, 500),
     paymentGatewaysPublic: {
       bkash: {
         enabled: settings.paymentGateways.bkash.enabled !== false,
@@ -553,7 +575,7 @@ export async function saveStoreSettingsToFirestore(
       },
       card: {
         enabled: settings.paymentGateways.card.enabled !== false,
-        provider: (settings.paymentGateways.card.provider || 'SSLCommerz').slice(0, 80),
+        provider: safeStr(settings.paymentGateways.card.provider, 80, 'SSLCommerz') || 'SSLCommerz',
         mode: settings.paymentGateways.card.mode === 'live' ? 'live' : 'sandbox',
         logoUrl: cardLogo,
       },
@@ -566,43 +588,52 @@ export async function saveStoreSettingsToFirestore(
     headerConfig: mergedHeader,
     footerConfig: mergedFooter,
     marketingSettings: {
-      metaPixelId: (settings.marketingSettings?.metaPixelId || '').trim().slice(0, 80),
-      gtmId: (settings.marketingSettings?.gtmId || '').trim().slice(0, 80),
-      tiktokPixelId: (settings.marketingSettings?.tiktokPixelId || '').trim().slice(0, 80),
+      metaPixelId: safeStr(settings.marketingSettings?.metaPixelId, 80),
+      gtmId: safeStr(settings.marketingSettings?.gtmId, 80),
+      tiktokPixelId: safeStr(settings.marketingSettings?.tiktokPixelId, 80),
     },
-    updatedAtMs: nowMs,
+    updatedAtMs: Math.max(0, nowMs),
     updatedAt: serverTimestamp(),
     updatedByUid: currentUser.uid,
   });
 
   const privatePayload = stripUndefinedDeep({
-    nextOrderNumber: Math.max(1, Math.round(Number(settings.nextOrderNumber) || 1001)),
+    nextOrderNumber: Math.round(clampFinite(settings.nextOrderNumber, 1, 100000000, 1001)),
     autoMovePending: settings.autoMovePending !== false,
     costingMethod:
       settings.costingMethod === 'Weighted Average' ? 'Weighted Average' : 'FIFO',
-    bkashMerchantNumber: (settings.paymentGateways.bkash.merchantNumber || '').trim().slice(0, 40),
-    nagadMerchantNumber: (settings.paymentGateways.nagad.merchantNumber || '').trim().slice(0, 40),
-    cardStoreId: (settings.paymentGateways.card.storeId || '').trim().slice(0, 120),
-    orderSettings: settings.orderSettings || { sources: ['Web', 'POS'], quickNotes: [] },
-    deliverySettings: settings.deliverySettings || {
-      shippingClasses: [],
-      courierProvider: 'None',
-      courierApiKey: '',
-      courierSecretKey: '',
-      fraudCheckEnabled: true,
-      fraudThresholdPercent: 30,
-    },
-    systemSettings: settings.systemSettings || {
-      smtpFromName: settings.storeName,
-      smtpReplyTo: settings.email,
-      orderEmailNotifications: true,
-      lowStockAlertEnabled: true,
-      requireTwoFactorAdmin: false,
-      invoiceHeaderNote: '',
-      invoiceFooterNote: '',
-      supportAccessEnabled: false,
-    },
-    updatedAtMs: nowMs,
+    bkashMerchantNumber: safeStr(settings.paymentGateways.bkash.merchantNumber, 40),
+    nagadMerchantNumber: safeStr(settings.paymentGateways.nagad.merchantNumber, 40),
+    cardStoreId: safeStr(settings.paymentGateways.card.storeId, 120),
+    orderSettings:
+      settings.orderSettings && typeof settings.orderSettings === 'object'
+        ? settings.orderSettings
+        : { sources: ['Web', 'POS'], quickNotes: [] },
+    deliverySettings:
+      settings.deliverySettings && typeof settings.deliverySettings === 'object'
+        ? settings.deliverySettings
+        : {
+            shippingClasses: [],
+            courierProvider: 'None',
+            courierApiKey: '',
+            courierSecretKey: '',
+            fraudCheckEnabled: true,
+            fraudThresholdPercent: 30,
+          },
+    systemSettings:
+      settings.systemSettings && typeof settings.systemSettings === 'object'
+        ? settings.systemSettings
+        : {
+            smtpFromName: safeStoreName,
+            smtpReplyTo: safeEmail,
+            orderEmailNotifications: true,
+            lowStockAlertEnabled: true,
+            requireTwoFactorAdmin: false,
+            invoiceHeaderNote: '',
+            invoiceFooterNote: '',
+            supportAccessEnabled: false,
+          },
+    updatedAtMs: Math.max(0, nowMs),
     updatedAt: serverTimestamp(),
     updatedByUid: currentUser.uid,
   });

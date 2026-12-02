@@ -328,17 +328,17 @@ export async function syncCategoriesToFirestore(categories: Category[]): Promise
   const validIds = new Set(ordered.map((c) => sanitizeCategoryId(c.id)));
 
   try {
-    const existingSnaps = await Promise.all(
-      ordered.map((cat) => getDoc(doc(db, CATEGORIES_COLLECTION, sanitizeCategoryId(cat.id))))
-    );
+    const existingSnap = await getDocs(collection(db, CATEGORIES_COLLECTION));
+    const existingCreatedMap = new Map<string, Timestamp>();
+    existingSnap.docs.forEach((d) => {
+      const data = d.data() as { createdAt?: Timestamp };
+      if (data.createdAt) existingCreatedMap.set(d.id, data.createdAt);
+    });
 
     const payloads = await Promise.all(
       ordered.map((cat, i) => {
         const safeId = sanitizeCategoryId(cat.id);
-        const snap = existingSnaps[i];
-        const existingCreatedAt = snap?.exists()
-          ? ((snap.data() as { createdAt?: Timestamp }).createdAt ?? null)
-          : null;
+        const existingCreatedAt = existingCreatedMap.get(safeId) ?? null;
         return buildValidatedCategoryPayload(
           { ...cat, id: safeId },
           currentUser.uid,

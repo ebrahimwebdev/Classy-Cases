@@ -30,9 +30,12 @@ service cloud.firestore {
     function isVerifiedAdminToken() {
       return isSignedIn()
         && request.auth.token.email_verified == true
-        && (request.auth.token.email == 'ibrahimzadran.info@gmail.com'
-          || request.auth.token.email == 'mdebrahim.contact@gmail.com'
-          || request.auth.token.email == 'official.fashionlife@gmail.com');
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() in [
+          'ibrahimzadran.info@gmail.com',
+          'mdebrahim.contact@gmail.com',
+          'official.fashionlife@gmail.com'
+        ];
     }
 
     function isAdmin() {
@@ -401,11 +404,25 @@ service cloud.firestore {
         && data.updatedByUid is string && data.updatedByUid == request.auth.uid;
     }
 
+    function isValidHeroMobileLayout(layout) {
+      return layout is map
+        && layout.keys().hasAll(['position', 'textSize', 'showKicker', 'showDescription', 'showExploreButton', 'showProductButton', 'showArrows'])
+        && layout.keys().hasOnly(['position', 'textSize', 'showKicker', 'showDescription', 'showExploreButton', 'showProductButton', 'showArrows'])
+        && layout.position in ['bottom-left', 'center', 'top-left']
+        && layout.textSize in ['xs', 'sm', 'md']
+        && layout.showKicker is bool
+        && layout.showDescription is bool
+        && layout.showExploreButton is bool
+        && layout.showProductButton is bool
+        && layout.showArrows is bool;
+    }
+
     function isValidHeroConfig(data) {
       return data.keys().hasAll(['activeSlideId', 'autoAdvanceSeconds', 'updatedAt', 'updatedByUid'])
-        && data.keys().hasOnly(['activeSlideId', 'autoAdvanceSeconds', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['activeSlideId', 'autoAdvanceSeconds', 'mobileLayout', 'updatedAt', 'updatedByUid'])
         && data.activeSlideId is string && data.activeSlideId.size() <= 64
         && data.autoAdvanceSeconds is number && data.autoAdvanceSeconds >= 3 && data.autoAdvanceSeconds <= 30
+        && (!('mobileLayout' in data) || isValidHeroMobileLayout(data.mobileLayout))
         && data.updatedAt is timestamp
         && data.updatedByUid is string && data.updatedByUid == request.auth.uid;
     }
@@ -660,7 +677,7 @@ service cloud.firestore {
 
     // Hero video slides collection
     match /heroVideos/{slideId} {
-      allow get: if isValidId(slideId) && (existing().active == true || isAdmin());
+      allow get: if isValidId(slideId) && (isAdmin() || (resource != null && existing().active == true));
       allow list: if existing().active == true || isVerifiedAdminToken();
 
       allow create: if isAdmin()
@@ -672,24 +689,50 @@ service cloud.firestore {
       allow update: if isAdmin()
         && isValidId(slideId)
         && isValidHeroVideoSlide(incoming(), slideId)
-        && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'label',
-          'kicker',
-          'headline',
-          'description',
-          'videoSrc',
-          'posterSrc',
-          'posterAlt',
-          'categoryTarget',
-          'featuredProductId',
-          'startingPrice',
-          'sortOrder',
-          'active',
-          'updatedAt',
-          'updatedByUid'
-        ]);
+        && (
+          (
+            'createdAt' in existing()
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'label',
+              'kicker',
+              'headline',
+              'description',
+              'videoSrc',
+              'posterSrc',
+              'posterAlt',
+              'categoryTarget',
+              'featuredProductId',
+              'startingPrice',
+              'sortOrder',
+              'active',
+              'updatedAt',
+              'updatedByUid'
+            ])
+          )
+          || (
+            !('createdAt' in existing())
+            && incoming().createdAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'label',
+              'kicker',
+              'headline',
+              'description',
+              'videoSrc',
+              'posterSrc',
+              'posterAlt',
+              'categoryTarget',
+              'featuredProductId',
+              'startingPrice',
+              'sortOrder',
+              'active',
+              'createdAt',
+              'updatedAt',
+              'updatedByUid'
+            ])
+          )
+        );
 
       allow delete: if isAdmin() && isValidId(slideId);
     }
@@ -713,6 +756,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'activeSlideId',
           'autoAdvanceSeconds',
+          'mobileLayout',
           'updatedAt',
           'updatedByUid'
         ]);
@@ -722,7 +766,7 @@ service cloud.firestore {
 
     // Hierarchical categories & sub-categories collection
     match /categories/{categoryId} {
-      allow get: if isValidId(categoryId) && (existing().active == true || isAdmin());
+      allow get: if isValidId(categoryId) && (isAdmin() || (resource != null && existing().active == true));
       allow list: if existing().active == true || isVerifiedAdminToken();
 
       allow create: if isAdmin()
@@ -735,27 +779,55 @@ service cloud.firestore {
       allow update: if isAdmin()
         && isValidId(categoryId)
         && isValidCategory(incoming(), categoryId)
-        && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (incoming().parentId == '' || existsAfter(/databases/$(database)/documents/categories/$(incoming().parentId)))
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name',
-          'slug',
-          'brandKey',
-          'featured',
-          'active',
-          'parentId',
-          'description',
-          'googleCategory',
-          'seoTitle',
-          'seoDescription',
-          'image',
-          'shippingClass',
-          'sortOrder',
-          'isDefault',
-          'updatedAt',
-          'updatedByUid'
-        ]);
+        && (
+          (
+            'createdAt' in existing()
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'slug',
+              'brandKey',
+              'featured',
+              'active',
+              'parentId',
+              'description',
+              'googleCategory',
+              'seoTitle',
+              'seoDescription',
+              'image',
+              'shippingClass',
+              'sortOrder',
+              'isDefault',
+              'updatedAt',
+              'updatedByUid'
+            ])
+          )
+          || (
+            !('createdAt' in existing())
+            && incoming().createdAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'slug',
+              'brandKey',
+              'featured',
+              'active',
+              'parentId',
+              'description',
+              'googleCategory',
+              'seoTitle',
+              'seoDescription',
+              'image',
+              'shippingClass',
+              'sortOrder',
+              'isDefault',
+              'createdAt',
+              'updatedAt',
+              'updatedByUid'
+            ])
+          )
+        );
 
       allow delete: if isAdmin() && isValidId(categoryId);
     }
@@ -812,7 +884,7 @@ service cloud.firestore {
 
     // Customer orders synced to Firestore for authenticated real-time tracking
     match /orders/{orderId} {
-      allow get: if isValidId(orderId) && (isAdmin() || isOwner(existing().userId));
+      allow get: if isValidId(orderId) && (isAdmin() || (resource == null && isSignedIn()) || (resource != null && isOwner(existing().userId)));
       allow list: if isVerifiedAdminToken() || (isSignedIn() && existing().userId == request.auth.uid);
 
       allow create: if isValidId(orderId)
@@ -881,7 +953,7 @@ service cloud.firestore {
 
     // Product catalog collection
     match /products/{productId} {
-      allow get: if isValidId(productId) && (existing().active == true || isAdmin());
+      allow get: if isValidId(productId) && (isAdmin() || (resource != null && existing().active == true));
       allow list: if existing().active == true || isVerifiedAdminToken();
 
       allow create: if isAdmin()
@@ -893,44 +965,94 @@ service cloud.firestore {
       allow update: if isAdmin()
         && isValidId(productId)
         && isValidProduct(incoming(), productId)
-        && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'title',
-          'slug',
-          'category',
-          'brand',
-          'alsoShowIn',
-          'brandModels',
-          'variantOptions',
-          'variants',
-          'price',
-          'originalPrice',
-          'costPrice',
-          'discountPercent',
-          'stock',
-          'lowStockThreshold',
-          'trackStock',
-          'preOrderMode',
-          'sku',
-          'image',
-          'galleryImages',
-          'shortDescription',
-          'description',
-          'requiresShipping',
-          'weightKg',
-          'shippingClass',
-          'specifications',
-          'customerPrompt',
-          'seoTitle',
-          'seoDescription',
-          'active',
-          'featured',
-          'sortOrder',
-          'updatedAtMs',
-          'updatedAt',
-          'updatedByUid'
-        ]);
+        && (
+          (
+            'createdAt' in existing()
+            && incoming().createdAt == existing().createdAt
+            && (!('createdAtIso' in existing()) || incoming().createdAtIso == existing().createdAtIso)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'slug',
+              'category',
+              'brand',
+              'alsoShowIn',
+              'brandModels',
+              'variantOptions',
+              'variants',
+              'price',
+              'originalPrice',
+              'costPrice',
+              'discountPercent',
+              'stock',
+              'lowStockThreshold',
+              'trackStock',
+              'preOrderMode',
+              'sku',
+              'image',
+              'galleryImages',
+              'shortDescription',
+              'description',
+              'requiresShipping',
+              'weightKg',
+              'shippingClass',
+              'specifications',
+              'customerPrompt',
+              'seoTitle',
+              'seoDescription',
+              'active',
+              'featured',
+              'createdAtIso',
+              'sortOrder',
+              'updatedAtMs',
+              'updatedAt',
+              'updatedByUid'
+            ])
+          )
+          || (
+            !('createdAt' in existing())
+            && incoming().createdAt == request.time
+            && (!('createdAtIso' in existing()) || incoming().createdAtIso == existing().createdAtIso)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'slug',
+              'category',
+              'brand',
+              'alsoShowIn',
+              'brandModels',
+              'variantOptions',
+              'variants',
+              'price',
+              'originalPrice',
+              'costPrice',
+              'discountPercent',
+              'stock',
+              'lowStockThreshold',
+              'trackStock',
+              'preOrderMode',
+              'sku',
+              'image',
+              'galleryImages',
+              'shortDescription',
+              'description',
+              'requiresShipping',
+              'weightKg',
+              'shippingClass',
+              'specifications',
+              'customerPrompt',
+              'seoTitle',
+              'seoDescription',
+              'active',
+              'featured',
+              'createdAtIso',
+              'sortOrder',
+              'updatedAtMs',
+              'createdAt',
+              'updatedAt',
+              'updatedByUid'
+            ])
+          )
+        );
 
       allow delete: if isAdmin() && isValidId(productId);
     }

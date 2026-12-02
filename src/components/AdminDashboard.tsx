@@ -415,19 +415,33 @@ export function AdminDashboard({
 
   function formatCloudSyncError(err: unknown): string {
     const raw = err instanceof Error ? err.message : String(err || 'Cloud sync failed.');
+    if (raw.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(raw) as {
+          error?: string;
+          path?: string | null;
+          operationType?: string;
+          authInfo?: { email?: string | null; emailVerified?: boolean | null };
+        };
+        if (parsed.error) {
+          const base = parsed.error;
+          if (base.includes('Missing or insufficient permissions') || base.includes('permission-denied')) {
+            const pathPart = parsed.path ? ` on "${parsed.path}"` : '';
+            const emailPart = parsed.authInfo?.email ? ` (signed in as ${parsed.authInfo.email})` : '';
+            return `Firestore rejected the ${parsed.operationType || 'write'}${pathPart}${emailPart} (permission-denied). Your store edits are still saved on the store server; verify firestore.rules are deployed and you are signed in with your Google admin email.`;
+          }
+          return formatCloudSyncError(base);
+        }
+      } catch {
+        // fallback to string checks below
+      }
+    }
     if (raw.includes('API_KEY_INVALID') || raw.includes('api-key-not-valid')) {
       return 'Firebase API key in config is invalid or unauthorized for Cloud Sync. Your store edits still save to the store server and browser cache.';
     }
     if (raw.includes('Missing or insufficient permissions') || raw.includes('permission-denied')) {
-      return 'Firestore rejected the write (permission-denied). Your store edits are still saved on the store server; verify firestore.rules and your Google admin email for cloud sync.';
-    }
-    if (raw.startsWith('{')) {
-      try {
-        const parsed = JSON.parse(raw) as { error?: string };
-        if (parsed.error) return formatCloudSyncError(parsed.error);
-      } catch {
-        // fallback to auth formatter
-      }
+      const emailPart = auth.currentUser?.email ? ` (signed in as ${auth.currentUser.email})` : ' (not signed into Google)';
+      return `Firestore rejected the write${emailPart} (permission-denied). Your store edits are still saved on the store server; verify firestore.rules and your Google admin email for cloud sync.`;
     }
     return formatFirebaseAuthError(err);
   }

@@ -602,6 +602,7 @@ export function AdminDashboard({
       if (auth.currentUser) {
         setCloudSyncStatus('syncing');
         setCloudSyncError('');
+        let firstSyncError: unknown = null;
         try {
           const [firestoreCategoriesRes, firestoreSettingsRes, firestoreProductsRes] =
             await Promise.allSettled([
@@ -611,12 +612,101 @@ export function AdminDashboard({
             ]);
 
           if (firestoreCategoriesRes.status === 'fulfilled') {
-            const firestoreCategories = firestoreCategoriesRes.value;
-            if (firestoreCategories.length > 0) {
-              const serverIds = new Set(serverCategories.map((c) => c.id));
-              const missingOnServer = firestoreCategories.filter((c) => !serverIds.has(c.id));
-              if (missingOnServer.length > 0) {
-                const syncRes = await fetch('/api/admin/categories/sync', {
+            try {
+              const firestoreCategories = firestoreCategoriesRes.value;
+              if (firestoreCategories.length > 0) {
+                const serverIds = new Set(serverCategories.map((c) => c.id));
+                const missingOnServer = firestoreCategories.filter((c) => !serverIds.has(c.id));
+                if (missingOnServer.length > 0) {
+                  const syncRes = await fetch('/api/admin/categories/sync', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      'X-Requested-With': 'XMLHttpRequest',
+                      Authorization: `Bearer ${token}`,
+                    },
+                    body: JSON.stringify({ categories: firestoreCategories }),
+                  });
+                  if (syncRes.ok) {
+                    const syncData = await syncRes.json().catch(() => ({}));
+                    if (Array.isArray(syncData.categories)) {
+                      mergedCategories = syncData.categories;
+                    }
+                  }
+                }
+              } else if (serverCategories.length > 0) {
+                await syncCategoriesToFirestore(serverCategories);
+              }
+            } catch (catSyncErr) {
+              if (!firstSyncError) firstSyncError = catSyncErr;
+            }
+          } else if (!firstSyncError) {
+            firstSyncError = firestoreCategoriesRes.reason;
+          }
+
+          if (firestoreSettingsRes.status === 'fulfilled' && effectiveSettings) {
+            try {
+              const remote = firestoreSettingsRes.value;
+              const localTs = effectiveSettings.updatedAtMs || 0;
+              const remoteTs = remote.updatedAtMs || 0;
+              const localDefault = areSettingsAtFactoryDefault(effectiveSettings);
+
+              if (
+                remote.publicSettings &&
+                ((remoteTs > localTs && !hasPendingSettingsSync()) ||
+                  (localDefault && !hasPendingSettingsSync()))
+              ) {
+                const hydrated = mergeCloudDocsIntoStoreSettings(
+                  effectiveSettings,
+                  remote.publicSettings,
+                  remote.privateData
+                );
+                const hydrateRes = await fetch('/api/admin/settings', {
+                  method: 'PUT',
+                  credentials: 'same-origin',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    Authorization: `Bearer ${token}`,
+                  },
+                  body: JSON.stringify(hydrated),
+                }).catch(() => null);
+                if (hydrateRes?.ok) {
+                  const hData = await hydrateRes.json().catch(() => ({}));
+                  effectiveSettings = (hData.settings || hydrated) as StoreSettings;
+                } else {
+                  effectiveSettings = hydrated;
+                }
+                saveCachedAdminSettings(effectiveSettings);
+                setPendingSettingsSync(false);
+              } else if (!localDefault || hasPendingSettingsSync() || !remote.publicSettings) {
+                effectiveSettings = await saveStoreSettingsToFirestore(effectiveSettings);
+              }
+            } catch (settingsSyncErr) {
+              if (!firstSyncError) firstSyncError = settingsSyncErr;
+            }
+          } else if (firestoreSettingsRes.status === 'rejected' && !firstSyncError) {
+            firstSyncError = firestoreSettingsRes.reason;
+          }
+
+          if (firestoreProductsRes.status === 'fulfilled') {
+            try {
+              const remoteProducts = firestoreProductsRes.value;
+              const maxLocalProdTs = effectiveProducts.reduce(
+                (m, p) => Math.max(m, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
+                0
+              );
+              const maxRemoteProdTs = remoteProducts.reduce(
+                (m, p) => Math.max(m, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
+                0
+              );
+              if (
+                remoteProducts.length > 0 &&
+                ((maxRemoteProdTs > maxLocalProdTs && !hasLocalCatalogChanges()) ||
+                  (!data.catalogModified && !hasLocalCatalogChanges() && maxRemoteProdTs > 0))
+              ) {
+                const syncProdRes = await fetch('/api/admin/products/sync', {
                   method: 'POST',
                   credentials: 'same-origin',
                   headers: {
@@ -624,108 +714,35 @@ export function AdminDashboard({
                     'X-Requested-With': 'XMLHttpRequest',
                     Authorization: `Bearer ${token}`,
                   },
-                  body: JSON.stringify({ categories: firestoreCategories }),
-                });
-                if (syncRes.ok) {
-                  const syncData = await syncRes.json().catch(() => ({}));
-                  if (Array.isArray(syncData.categories)) {
-                    mergedCategories = syncData.categories;
-                  }
+                  body: JSON.stringify({ products: remoteProducts }),
+                }).catch(() => null);
+                if (syncProdRes?.ok) {
+                  const spData = await syncProdRes.json().catch(() => ({}));
+                  effectiveProducts = spData.products || remoteProducts;
+                } else {
+                  effectiveProducts = remoteProducts;
                 }
+                persistProducts(effectiveProducts, true);
+              } else if (
+                effectiveProducts.length > 0 &&
+                (remoteProducts.length === 0 ||
+                  data.catalogModified ||
+                  hasLocalCatalogChanges() ||
+                  maxLocalProdTs > maxRemoteProdTs)
+              ) {
+                await syncProductsToFirestore(effectiveProducts, {
+                  removeStaleRemote: Boolean(data.catalogModified || hasLocalCatalogChanges()),
+                });
               }
-            } else if (serverCategories.length > 0) {
-              await syncCategoriesToFirestore(serverCategories);
+            } catch (prodSyncErr) {
+              if (!firstSyncError) firstSyncError = prodSyncErr;
             }
-          } else {
-            throw firestoreCategoriesRes.reason;
+          } else if (!firstSyncError) {
+            firstSyncError = firestoreProductsRes.reason;
           }
 
-          if (firestoreSettingsRes.status === 'fulfilled' && effectiveSettings) {
-            const remote = firestoreSettingsRes.value;
-            const localTs = effectiveSettings.updatedAtMs || 0;
-            const remoteTs = remote.updatedAtMs || 0;
-            const localDefault = areSettingsAtFactoryDefault(effectiveSettings);
-
-            if (
-              remote.publicSettings &&
-              ((remoteTs > localTs && !hasPendingSettingsSync()) ||
-                (localDefault && !hasPendingSettingsSync()))
-            ) {
-              const hydrated = mergeCloudDocsIntoStoreSettings(
-                effectiveSettings,
-                remote.publicSettings,
-                remote.privateData
-              );
-              const hydrateRes = await fetch('/api/admin/settings', {
-                method: 'PUT',
-                credentials: 'same-origin',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'X-Requested-With': 'XMLHttpRequest',
-                  Authorization: `Bearer ${token}`,
-                },
-                body: JSON.stringify(hydrated),
-              }).catch(() => null);
-              if (hydrateRes?.ok) {
-                const hData = await hydrateRes.json().catch(() => ({}));
-                effectiveSettings = (hData.settings || hydrated) as StoreSettings;
-              } else {
-                effectiveSettings = hydrated;
-              }
-              saveCachedAdminSettings(effectiveSettings);
-              setPendingSettingsSync(false);
-            } else if (!localDefault || hasPendingSettingsSync() || !remote.publicSettings) {
-              effectiveSettings = await saveStoreSettingsToFirestore(effectiveSettings);
-            }
-          } else if (firestoreSettingsRes.status === 'rejected') {
-            throw firestoreSettingsRes.reason;
-          }
-
-          if (firestoreProductsRes.status === 'fulfilled') {
-            const remoteProducts = firestoreProductsRes.value;
-            const maxLocalProdTs = effectiveProducts.reduce(
-              (m, p) => Math.max(m, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
-              0
-            );
-            const maxRemoteProdTs = remoteProducts.reduce(
-              (m, p) => Math.max(m, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
-              0
-            );
-            if (
-              remoteProducts.length > 0 &&
-              ((maxRemoteProdTs > maxLocalProdTs && !hasLocalCatalogChanges()) ||
-                (!data.catalogModified && !hasLocalCatalogChanges() && maxRemoteProdTs > 0))
-            ) {
-              const syncProdRes = await fetch('/api/admin/products/sync', {
-                method: 'POST',
-                credentials: 'same-origin',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'X-Requested-With': 'XMLHttpRequest',
-                  Authorization: `Bearer ${token}`,
-                },
-                body: JSON.stringify({ products: remoteProducts }),
-              }).catch(() => null);
-              if (syncProdRes?.ok) {
-                const spData = await syncProdRes.json().catch(() => ({}));
-                effectiveProducts = spData.products || remoteProducts;
-              } else {
-                effectiveProducts = remoteProducts;
-              }
-              persistProducts(effectiveProducts, true);
-            } else if (
-              effectiveProducts.length > 0 &&
-              (remoteProducts.length === 0 ||
-                data.catalogModified ||
-                hasLocalCatalogChanges() ||
-                maxLocalProdTs > maxRemoteProdTs)
-            ) {
-              await syncProductsToFirestore(effectiveProducts, {
-                removeStaleRemote: Boolean(data.catalogModified || hasLocalCatalogChanges()),
-              });
-            }
-          } else {
-            throw firestoreProductsRes.reason;
+          if (firstSyncError) {
+            throw firstSyncError;
           }
 
           setCloudSyncStatus('synced');
@@ -824,23 +841,43 @@ export function AdminDashboard({
     }
 
     setCloudSyncStatus('syncing');
+    let firstManualSyncErr: unknown = null;
     try {
       if (settings) {
-        const syncedSettings = await saveStoreSettingsToFirestore({
-          ...settings,
-          updatedAtMs: Math.max(Date.now(), settings.updatedAtMs || 0),
-        });
-        setSettings(syncedSettings);
-        syncStorefrontMetaCacheFromAdmin(syncedSettings, categories);
+        try {
+          const syncedSettings = await saveStoreSettingsToFirestore({
+            ...settings,
+            updatedAtMs: Math.max(Date.now(), settings.updatedAtMs || 0),
+          });
+          setSettings(syncedSettings);
+          syncStorefrontMetaCacheFromAdmin(syncedSettings, categories);
+        } catch (err) {
+          if (!firstManualSyncErr) firstManualSyncErr = err;
+        }
       }
       if (categories.length > 0) {
-        await syncCategoriesToFirestore(categories);
+        try {
+          await syncCategoriesToFirestore(categories);
+        } catch (err) {
+          if (!firstManualSyncErr) firstManualSyncErr = err;
+        }
       }
       if (products.length > 0) {
-        await syncProductsToFirestore(products, { removeStaleRemote: true });
+        try {
+          await syncProductsToFirestore(products, { removeStaleRemote: true });
+        } catch (err) {
+          if (!firstManualSyncErr) firstManualSyncErr = err;
+        }
       }
       if (orders.length > 0) {
-        await syncCustomerOrdersBatchToFirestoreAsAdmin(orders);
+        try {
+          await syncCustomerOrdersBatchToFirestoreAsAdmin(orders);
+        } catch (err) {
+          if (!firstManualSyncErr) firstManualSyncErr = err;
+        }
+      }
+      if (firstManualSyncErr) {
+        throw firstManualSyncErr;
       }
       setCloudSyncStatus('synced');
       setCloudSyncError('');

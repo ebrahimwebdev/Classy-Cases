@@ -63,6 +63,7 @@ import {
   updateCustomerStatusInSql,
   upsertCustomerProfileToSql,
 } from './src/db/users.ts';
+import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import {
   CUSTOMER_COOKIE_MAX_AGE_SECONDS,
@@ -1242,6 +1243,7 @@ function isSameOriginMutation(req: Request): boolean {
 }
 
 const BOOTSTRAPPED_ADMIN_EMAILS = new Set([
+  'classycases.bd@gmail.com',
   'ibrahimzadran.info@gmail.com',
   'mdebrahim.contact@gmail.com',
   'official.fashionlife@gmail.com',
@@ -1381,6 +1383,114 @@ function sanitizeSettingsForPublic(settings: StoreSettings) {
       },
     },
   };
+}
+
+type FirestoreFieldVal = {
+  stringValue?: string;
+  integerValue?: string;
+  doubleValue?: number;
+  booleanValue?: boolean;
+  arrayValue?: { values?: FirestoreFieldVal[] };
+};
+
+async function findActiveCouponInFirestoreRest(code: string): Promise<Coupon | null> {
+  try {
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+    if (!projectId || !code) return null;
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents:runQuery`;
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'coupons' }],
+          where: {
+            compositeFilter: {
+              op: 'AND',
+              filters: [
+                { fieldFilter: { field: { fieldPath: 'active' }, op: 'EQUAL', value: { booleanValue: true } } },
+                { fieldFilter: { field: { fieldPath: 'code' }, op: 'EQUAL', value: { stringValue: code } } },
+              ],
+            },
+          },
+          limit: 1,
+        },
+      }),
+    });
+    if (!resp.ok) return null;
+    const rows = (await resp.json().catch(() => [])) as Array<{
+      document?: { name?: string; fields?: Record<string, FirestoreFieldVal> };
+    }>;
+    const docData = rows.find((r) => r.document?.fields)?.document;
+    if (!docData?.fields) return null;
+    const f = docData.fields;
+    const pct = Number(f.discountPercent?.integerValue ?? f.discountPercent?.doubleValue ?? 0);
+    if (!Number.isFinite(pct) || pct < 1 || pct > 90) return null;
+    const id = docData.name?.split('/').pop() || `coup-${code.toLowerCase()}`;
+    const coupon: Coupon = { id, code, discountPercent: pct, active: true };
+    if (!db.coupons.some((c) => c.code === code)) {
+      db.coupons.push(coupon);
+      saveDatabase();
+    }
+    return coupon;
+  } catch {
+    return null;
+  }
+}
+
+async function findActiveProductInFirestoreRest(productId: string): Promise<Product | null> {
+  try {
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+    if (!projectId || !productId || !/^[a-zA-Z0-9_-]+$/.test(productId)) return null;
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/products/${encodeURIComponent(productId)}`;
+    const resp = await fetch(url);
+    if (!resp.ok) return null;
+    const docData = (await resp.json().catch(() => null)) as {
+      fields?: Record<string, FirestoreFieldVal>;
+    } | null;
+    const f = docData?.fields;
+    if (!f || f.active?.booleanValue === false) return null;
+    const price = Number(f.price?.integerValue ?? f.price?.doubleValue ?? 0);
+    const originalPrice = Number(f.originalPrice?.integerValue ?? f.originalPrice?.doubleValue ?? price);
+    const stock = Number(f.stock?.integerValue ?? f.stock?.doubleValue ?? 0);
+    const brandModels = (f.brandModels?.arrayValue?.values || [])
+      .map((v) => v.stringValue || '')
+      .filter(Boolean);
+    const hydrated: Product = {
+      id: productId,
+      title: f.title?.stringValue || 'Phone Case',
+      slug: f.slug?.stringValue || productId,
+      category: f.category?.stringValue || 'Motorola',
+      brand: f.brand?.stringValue || '',
+      brandModels: brandModels.length > 0 ? brandModels : ['Standard Fit'],
+      price: Math.max(0, price),
+      originalPrice: Math.max(0, originalPrice),
+      discountPercent: Math.min(
+        100,
+        Math.max(
+          0,
+          Number(f.discountPercent?.integerValue ?? f.discountPercent?.doubleValue ?? 0) ||
+            (originalPrice > price ? Math.round(((originalPrice - price) / originalPrice) * 100) : 0)
+        )
+      ),
+      stock: Math.max(0, Math.floor(stock)),
+      sku: f.sku?.stringValue || '',
+      image: f.image?.stringValue || '',
+      description: f.description?.stringValue || '',
+      active: true,
+      featured: Boolean(f.featured?.booleanValue),
+      createdAt: f.createdAtIso?.stringValue || new Date().toISOString(),
+    };
+    if (!db.products.some((p) => p.id === hydrated.id)) {
+      db.products.push(hydrated);
+      saveDatabase();
+    }
+    return hydrated;
+  } catch {
+    return null;
+  }
 }
 
 function buildOrderCalculation(
@@ -2045,9 +2155,12 @@ async function startServer() {
     }
   });
 
-  app.post('/api/coupons/validate', (req, res) => {
+  app.post('/api/coupons/validate', async (req, res) => {
     const code = typeof req.body?.code === 'string' ? req.body.code.trim().toUpperCase() : '';
-    const coupon = db.coupons.find((c) => c.code === code && c.active);
+    let coupon = db.coupons.find((c) => c.code === code && c.active);
+    if (!coupon && code) {
+      coupon = (await findActiveCouponInFirestoreRest(code)) || undefined;
+    }
     if (!coupon) {
       res.status(404).json({ error: 'Invalid or expired promo code' });
       return;
@@ -2719,6 +2832,21 @@ async function startServer() {
       }
 
       const area = deliveryArea === 'outside_dhaka' ? 'outside_dhaka' : 'inside_dhaka';
+      if (Array.isArray(items)) {
+        for (const reqItem of items) {
+          if (reqItem && typeof reqItem.productId === 'string') {
+            if (!db.products.some((p) => p.id === reqItem.productId)) {
+              await findActiveProductInFirestoreRest(reqItem.productId);
+            }
+          }
+        }
+      }
+      if (typeof couponCode === 'string' && couponCode.trim()) {
+        const normalizedCode = couponCode.trim().toUpperCase();
+        if (!db.coupons.some((c) => c.code === normalizedCode && c.active)) {
+          await findActiveCouponInFirestoreRest(normalizedCode);
+        }
+      }
       const calc = buildOrderCalculation(items, area, couponCode);
 
       if (req.user?.uid) {
@@ -4757,6 +4885,168 @@ async function startServer() {
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete review' });
     }
+  });
+
+  app.post('/api/admin/orders/sync', requireAdmin, async (req, res) => {
+    const incoming = req.body?.orders;
+    if (!Array.isArray(incoming)) {
+      res.status(400).json({ error: 'Invalid orders payload' });
+      return;
+    }
+    const existingById = new Map(db.orders.map((o) => [o.id, o]));
+    let changed = false;
+    for (const raw of incoming) {
+      if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !raw.id.trim()) continue;
+      const ord = raw as Order;
+      const prev = existingById.get(ord.id);
+      if (!prev) {
+        db.orders.push(ord);
+        existingById.set(ord.id, ord);
+        await trySqlWrite('syncOrder', () => insertOrderToSql(ord, db.settings, []));
+        changed = true;
+      } else {
+        const prevMs = new Date(prev.updatedAt || prev.createdAt || 0).getTime() || 0;
+        const nextMs = new Date(ord.updatedAt || ord.createdAt || 0).getTime() || 0;
+        if (nextMs > prevMs) {
+          Object.assign(prev, ord);
+          await trySqlWrite('syncUpdateOrder', () => updateOrderInSql(prev));
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      db.orders.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      saveDatabase();
+    }
+    res.json({ orders: db.orders });
+  });
+
+  app.post('/api/admin/coupons/sync', requireAdmin, async (req, res) => {
+    const incoming = req.body?.coupons;
+    if (!Array.isArray(incoming)) {
+      res.status(400).json({ error: 'Invalid coupons payload' });
+      return;
+    }
+    const existingByCode = new Set(db.coupons.map((c) => c.code.trim().toUpperCase()));
+    const existingById = new Set(db.coupons.map((c) => c.id));
+    let changed = false;
+    for (const raw of incoming) {
+      if (!raw || typeof raw !== 'object' || typeof raw.code !== 'string') continue;
+      const code = raw.code.trim().toUpperCase();
+      const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `coup-${crypto.randomUUID().slice(0, 6)}`;
+      const discountPercent = Number(raw.discountPercent);
+      if (!code || !Number.isFinite(discountPercent) || discountPercent < 1 || discountPercent > 90) continue;
+      if (existingById.has(id) || existingByCode.has(code)) continue;
+      const coupon: Coupon = {
+        id,
+        code,
+        discountPercent,
+        active: raw.active !== false,
+      };
+      db.coupons.push(coupon);
+      existingById.add(id);
+      existingByCode.add(code);
+      await trySqlWrite('syncCoupon', () => insertCouponToSql(coupon));
+      changed = true;
+    }
+    if (changed) saveDatabase();
+    res.json({ coupons: db.coupons });
+  });
+
+  app.post('/api/admin/expenses/sync', requireAdmin, async (req, res) => {
+    const incoming = req.body?.expenses;
+    if (!Array.isArray(incoming)) {
+      res.status(400).json({ error: 'Invalid expenses payload' });
+      return;
+    }
+    const existingIds = new Set(db.expenses.map((e) => e.id));
+    let changed = false;
+    for (const raw of incoming) {
+      if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || typeof raw.title !== 'string') continue;
+      const id = raw.id.trim();
+      const amount = Number(raw.amount);
+      if (!id || !raw.title.trim() || !Number.isFinite(amount) || amount <= 0) continue;
+      if (existingIds.has(id)) continue;
+      const expense: Expense = {
+        id,
+        title: raw.title.trim(),
+        category: typeof raw.category === 'string' && raw.category.trim() ? raw.category.trim() : 'Operations',
+        amount,
+        date: typeof raw.date === 'string' && raw.date.trim() ? raw.date.trim() : new Date().toISOString().slice(0, 10),
+        note: typeof raw.note === 'string' ? raw.note.trim() : '',
+        createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : new Date().toISOString(),
+      };
+      db.expenses.push(expense);
+      existingIds.add(id);
+      await trySqlWrite('syncExpense', () => insertExpenseToSql(expense));
+      changed = true;
+    }
+    if (changed) {
+      db.expenses.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      saveDatabase();
+    }
+    res.json({ expenses: db.expenses });
+  });
+
+  app.post('/api/admin/reviews/sync', requireAdmin, async (req, res) => {
+    const incoming = req.body?.reviews;
+    if (!Array.isArray(incoming)) {
+      res.status(400).json({ error: 'Invalid reviews payload' });
+      return;
+    }
+    if (!Array.isArray(db.reviews)) db.reviews = [];
+    const existingIds = new Set(db.reviews.map((r) => r.id));
+    let changed = false;
+    for (const raw of incoming) {
+      if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || typeof raw.comment !== 'string') continue;
+      const id = raw.id.trim();
+      if (!id || !raw.comment.trim() || existingIds.has(id)) continue;
+      const review: ProductReview = {
+        id,
+        productId: typeof raw.productId === 'string' && raw.productId.trim() ? raw.productId.trim() : 'prod-1',
+        authorName: typeof raw.authorName === 'string' && raw.authorName.trim() ? raw.authorName.trim() : 'Customer',
+        deviceModel: typeof raw.deviceModel === 'string' ? raw.deviceModel.trim() : '',
+        rating: Math.min(5, Math.max(1, Math.round(Number(raw.rating) || 5))),
+        comment: raw.comment.trim(),
+        verifiedPurchase: Boolean(raw.verifiedPurchase),
+        createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : new Date().toISOString(),
+      };
+      db.reviews.push(review);
+      existingIds.add(id);
+      await trySqlWrite('syncReview', () => insertReviewToSql(review));
+      changed = true;
+    }
+    if (changed) {
+      db.reviews.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      saveDatabase();
+    }
+    res.json({ reviews: db.reviews });
+  });
+
+  app.post('/api/admin/subscribers/sync', requireAdmin, async (req, res) => {
+    const incoming = req.body?.subscribers;
+    if (!Array.isArray(incoming)) {
+      res.status(400).json({ error: 'Invalid subscribers payload' });
+      return;
+    }
+    const existingEmails = new Set(db.subscribers.map((s) => s.email.trim().toLowerCase()));
+    let changed = false;
+    for (const raw of incoming) {
+      if (!raw || typeof raw !== 'object' || typeof raw.email !== 'string') continue;
+      const email = raw.email.trim().toLowerCase();
+      if (!email || !email.includes('@') || existingEmails.has(email)) continue;
+      const sub: Subscriber = {
+        id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `sub-${crypto.randomUUID().slice(0, 8)}`,
+        email,
+        subscribedAt: typeof raw.subscribedAt === 'string' && raw.subscribedAt ? raw.subscribedAt : new Date().toISOString(),
+      };
+      db.subscribers.push(sub);
+      existingEmails.add(email);
+      await trySqlWrite('syncSubscriber', () => insertSubscriberToSql(sub));
+      changed = true;
+    }
+    if (changed) saveDatabase();
+    res.json({ subscribers: db.subscribers });
   });
 
   // Admin Customer Management Routes (never exposes password hashes or auth secrets)

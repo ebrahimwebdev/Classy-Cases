@@ -106,6 +106,22 @@ import {
   syncCategoriesToFirestore,
 } from '../services/categoryFirestore';
 import {
+  deleteExpenseFromFirestore,
+  deleteReviewFromFirestore,
+  fetchAdminCouponsFromFirestore,
+  fetchAdminExpensesFromFirestore,
+  fetchAdminSubscribersFromFirestore,
+  fetchPublicReviewsFromFirestore,
+  saveCouponToFirestore,
+  saveExpenseToFirestore,
+  saveReviewToFirestore,
+  syncCouponsBatchToFirestore,
+  syncExpensesBatchToFirestore,
+  syncReviewsBatchToFirestore,
+  syncSubscribersBatchToFirestore,
+} from '../services/catalogFirestore';
+import {
+  fetchAdminOrdersFromFirestore,
   syncCustomerOrdersBatchToFirestoreAsAdmin,
   syncOrderToFirestoreAsAdmin,
 } from '../services/orderFirestore';
@@ -469,9 +485,6 @@ export function AdminDashboard({
       setAnalytics(data.analytics);
       const serverOrders: Order[] = Array.isArray(data.orders) ? data.orders : [];
       setOrders(serverOrders);
-      if (auth.currentUser && serverOrders.length > 0) {
-        void syncCustomerOrdersBatchToFirestoreAsAdmin(serverOrders).catch(() => {});
-      }
 
       // 1) Resolve local + server Products
       const serverProducts: Product[] = data.products || [];
@@ -593,23 +606,43 @@ export function AdminDashboard({
         setSettings(effectiveSettings);
         syncStorefrontMetaCacheFromAdmin(effectiveSettings, mergedCategories);
       }
-      setSubscribers(data.subscribers || []);
-      setCoupons(data.coupons || []);
-      setExpenses(data.expenses || []);
-      setReviews(data.reviews || []);
+      let mergedOrders: Order[] = serverOrders;
+      let mergedSubscribers: Subscriber[] = Array.isArray(data.subscribers) ? data.subscribers : [];
+      let mergedCoupons: Coupon[] = Array.isArray(data.coupons) ? data.coupons : [];
+      let mergedExpenses: Expense[] = Array.isArray(data.expenses) ? data.expenses : [];
+      let mergedReviews: ProductReview[] = Array.isArray(data.reviews) ? data.reviews : [];
 
-      // 3) Reconcile Categories, Settings, and Products with Firebase Firestore when Google Admin is connected
+      setSubscribers(mergedSubscribers);
+      setCoupons(mergedCoupons);
+      setExpenses(mergedExpenses);
+      setReviews(mergedReviews);
+
+      // 3) Reconcile Categories, Settings, Products, Orders, Coupons, Expenses, Reviews & Subscribers with Firebase Firestore
       if (auth.currentUser) {
         setCloudSyncStatus('syncing');
         setCloudSyncError('');
         let firstSyncError: unknown = null;
+        let analyticsNeedsRefresh = false;
         try {
-          const [firestoreCategoriesRes, firestoreSettingsRes, firestoreProductsRes] =
-            await Promise.allSettled([
-              fetchAdminCategoriesFromFirestore(),
-              fetchAdminStoreSettingsFromFirestore(),
-              fetchAdminProductsFromFirestore(),
-            ]);
+          const [
+            firestoreCategoriesRes,
+            firestoreSettingsRes,
+            firestoreProductsRes,
+            firestoreOrdersRes,
+            firestoreCouponsRes,
+            firestoreExpensesRes,
+            firestoreReviewsRes,
+            firestoreSubscribersRes,
+          ] = await Promise.allSettled([
+            fetchAdminCategoriesFromFirestore(),
+            fetchAdminStoreSettingsFromFirestore(),
+            fetchAdminProductsFromFirestore(),
+            fetchAdminOrdersFromFirestore(),
+            fetchAdminCouponsFromFirestore(),
+            fetchAdminExpensesFromFirestore(),
+            fetchPublicReviewsFromFirestore(),
+            fetchAdminSubscribersFromFirestore(),
+          ]);
 
           if (firestoreCategoriesRes.status === 'fulfilled') {
             try {
@@ -617,7 +650,8 @@ export function AdminDashboard({
               if (firestoreCategories.length > 0) {
                 const serverIds = new Set(serverCategories.map((c) => c.id));
                 const missingOnServer = firestoreCategories.filter((c) => !serverIds.has(c.id));
-                if (missingOnServer.length > 0) {
+                const shouldReplaceDefaults = !serverCatsModified && !hasLocalCategoriesChanges();
+                if (shouldReplaceDefaults || missingOnServer.length > 0) {
                   const syncRes = await fetch('/api/admin/categories/sync', {
                     method: 'POST',
                     credentials: 'same-origin',
@@ -626,7 +660,10 @@ export function AdminDashboard({
                       'X-Requested-With': 'XMLHttpRequest',
                       Authorization: `Bearer ${token}`,
                     },
-                    body: JSON.stringify({ categories: firestoreCategories }),
+                    body: JSON.stringify({
+                      categories: firestoreCategories,
+                      ...(shouldReplaceDefaults ? { replace: true } : {}),
+                    }),
                   });
                   if (syncRes.ok) {
                     const syncData = await syncRes.json().catch(() => ({}));
@@ -741,6 +778,223 @@ export function AdminDashboard({
             firstSyncError = firestoreProductsRes.reason;
           }
 
+          if (firestoreOrdersRes.status === 'fulfilled') {
+            try {
+              const remoteOrders = firestoreOrdersRes.value;
+              const serverById = new Map(mergedOrders.map((o) => [o.id, o]));
+              const remoteById = new Map(remoteOrders.map((o) => [o.id, o]));
+
+              const toSyncToServer = remoteOrders.filter((ro) => {
+                const local = serverById.get(ro.id);
+                if (!local) return true;
+                const localMs = new Date(local.updatedAt || local.createdAt || 0).getTime() || 0;
+                const remoteMs = new Date(ro.updatedAt || ro.createdAt || 0).getTime() || 0;
+                return remoteMs > localMs;
+              });
+
+              if (toSyncToServer.length > 0) {
+                const ordSyncRes = await fetch('/api/admin/orders/sync', {
+                  method: 'POST',
+                  credentials: 'same-origin',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    Authorization: `Bearer ${token}`,
+                  },
+                  body: JSON.stringify({ orders: toSyncToServer }),
+                }).catch(() => null);
+                if (ordSyncRes?.ok) {
+                  const ordData = await ordSyncRes.json().catch(() => ({}));
+                  if (Array.isArray(ordData.orders)) {
+                    mergedOrders = ordData.orders as Order[];
+                    analyticsNeedsRefresh = true;
+                  }
+                }
+              }
+
+              const toPushToFirestore = mergedOrders.filter((lo) => {
+                const rem = remoteById.get(lo.id);
+                if (!rem) return true;
+                const localMs = new Date(lo.updatedAt || lo.createdAt || 0).getTime() || 0;
+                const remoteMs = new Date(rem.updatedAt || rem.createdAt || 0).getTime() || 0;
+                return localMs > remoteMs;
+              });
+              if (toPushToFirestore.length > 0) {
+                await syncCustomerOrdersBatchToFirestoreAsAdmin(toPushToFirestore);
+              }
+            } catch (ordSyncErr) {
+              if (!firstSyncError) firstSyncError = ordSyncErr;
+            }
+          } else if (!firstSyncError) {
+            firstSyncError = firestoreOrdersRes.reason;
+          }
+
+          if (firestoreCouponsRes.status === 'fulfilled') {
+            try {
+              const remoteCoupons = firestoreCouponsRes.value;
+              const serverCodes = new Set(mergedCoupons.map((c) => c.code.trim().toUpperCase()));
+              const serverIds = new Set(mergedCoupons.map((c) => c.id));
+              const missingOnServer = remoteCoupons.filter(
+                (c) => !serverIds.has(c.id) && !serverCodes.has(c.code.trim().toUpperCase())
+              );
+              if (missingOnServer.length > 0) {
+                const coupSyncRes = await fetch('/api/admin/coupons/sync', {
+                  method: 'POST',
+                  credentials: 'same-origin',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    Authorization: `Bearer ${token}`,
+                  },
+                  body: JSON.stringify({ coupons: missingOnServer }),
+                }).catch(() => null);
+                if (coupSyncRes?.ok) {
+                  const coupData = await coupSyncRes.json().catch(() => ({}));
+                  if (Array.isArray(coupData.coupons)) {
+                    mergedCoupons = coupData.coupons as Coupon[];
+                  }
+                }
+              }
+              const remoteCodes = new Set(remoteCoupons.map((c) => c.code.trim().toUpperCase()));
+              const remoteIds = new Set(remoteCoupons.map((c) => c.id));
+              const missingInFirestore = mergedCoupons.filter(
+                (c) => !remoteIds.has(c.id) && !remoteCodes.has(c.code.trim().toUpperCase())
+              );
+              if (missingInFirestore.length > 0) {
+                await syncCouponsBatchToFirestore(missingInFirestore);
+              }
+            } catch (coupSyncErr) {
+              if (!firstSyncError) firstSyncError = coupSyncErr;
+            }
+          } else if (!firstSyncError) {
+            firstSyncError = firestoreCouponsRes.reason;
+          }
+
+          if (firestoreExpensesRes.status === 'fulfilled') {
+            try {
+              const remoteExpenses = firestoreExpensesRes.value;
+              const serverIds = new Set(mergedExpenses.map((e) => e.id));
+              const missingOnServer = remoteExpenses.filter((e) => !serverIds.has(e.id));
+              if (missingOnServer.length > 0) {
+                const expSyncRes = await fetch('/api/admin/expenses/sync', {
+                  method: 'POST',
+                  credentials: 'same-origin',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    Authorization: `Bearer ${token}`,
+                  },
+                  body: JSON.stringify({ expenses: missingOnServer }),
+                }).catch(() => null);
+                if (expSyncRes?.ok) {
+                  const expData = await expSyncRes.json().catch(() => ({}));
+                  if (Array.isArray(expData.expenses)) {
+                    mergedExpenses = expData.expenses as Expense[];
+                    analyticsNeedsRefresh = true;
+                  }
+                }
+              }
+              const remoteIds = new Set(remoteExpenses.map((e) => e.id));
+              const missingInFirestore = mergedExpenses.filter((e) => !remoteIds.has(e.id));
+              if (missingInFirestore.length > 0) {
+                await syncExpensesBatchToFirestore(missingInFirestore);
+              }
+            } catch (expSyncErr) {
+              if (!firstSyncError) firstSyncError = expSyncErr;
+            }
+          } else if (!firstSyncError) {
+            firstSyncError = firestoreExpensesRes.reason;
+          }
+
+          if (firestoreReviewsRes.status === 'fulfilled') {
+            try {
+              const remoteReviews = firestoreReviewsRes.value;
+              const serverIds = new Set(mergedReviews.map((r) => r.id));
+              const missingOnServer = remoteReviews.filter((r) => !serverIds.has(r.id));
+              if (missingOnServer.length > 0) {
+                const revSyncRes = await fetch('/api/admin/reviews/sync', {
+                  method: 'POST',
+                  credentials: 'same-origin',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    Authorization: `Bearer ${token}`,
+                  },
+                  body: JSON.stringify({ reviews: missingOnServer }),
+                }).catch(() => null);
+                if (revSyncRes?.ok) {
+                  const revData = await revSyncRes.json().catch(() => ({}));
+                  if (Array.isArray(revData.reviews)) {
+                    mergedReviews = revData.reviews as ProductReview[];
+                  }
+                }
+              }
+              const remoteIds = new Set(remoteReviews.map((r) => r.id));
+              const missingInFirestore = mergedReviews.filter((r) => !remoteIds.has(r.id));
+              if (missingInFirestore.length > 0) {
+                await syncReviewsBatchToFirestore(missingInFirestore);
+              }
+            } catch (revSyncErr) {
+              if (!firstSyncError) firstSyncError = revSyncErr;
+            }
+          } else if (!firstSyncError) {
+            firstSyncError = firestoreReviewsRes.reason;
+          }
+
+          if (firestoreSubscribersRes.status === 'fulfilled') {
+            try {
+              const remoteSubscribers = firestoreSubscribersRes.value;
+              const serverEmails = new Set(mergedSubscribers.map((s) => s.email.trim().toLowerCase()));
+              const missingOnServer = remoteSubscribers.filter(
+                (s) => s.email && !serverEmails.has(s.email.trim().toLowerCase())
+              );
+              if (missingOnServer.length > 0) {
+                const subSyncRes = await fetch('/api/admin/subscribers/sync', {
+                  method: 'POST',
+                  credentials: 'same-origin',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    Authorization: `Bearer ${token}`,
+                  },
+                  body: JSON.stringify({ subscribers: missingOnServer }),
+                }).catch(() => null);
+                if (subSyncRes?.ok) {
+                  const subData = await subSyncRes.json().catch(() => ({}));
+                  if (Array.isArray(subData.subscribers)) {
+                    mergedSubscribers = subData.subscribers as Subscriber[];
+                  }
+                }
+              }
+              const remoteEmails = new Set(
+                remoteSubscribers.map((s) => s.email.trim().toLowerCase())
+              );
+              const missingInFirestore = mergedSubscribers.filter(
+                (s) => s.email && !remoteEmails.has(s.email.trim().toLowerCase())
+              );
+              if (missingInFirestore.length > 0) {
+                await syncSubscribersBatchToFirestore(missingInFirestore);
+              }
+            } catch (subSyncErr) {
+              if (!firstSyncError) firstSyncError = subSyncErr;
+            }
+          } else if (!firstSyncError) {
+            firstSyncError = firestoreSubscribersRes.reason;
+          }
+
+          if (analyticsNeedsRefresh) {
+            const refreshedRes = await fetch('/api/admin/overview', {
+              credentials: 'same-origin',
+              headers: { Authorization: `Bearer ${token}` },
+            }).catch(() => null);
+            if (refreshedRes?.ok) {
+              const refreshedData = await refreshedRes.json().catch(() => null);
+              if (refreshedData?.analytics) {
+                setAnalytics(refreshedData.analytics as DashboardAnalytics);
+              }
+            }
+          }
+
           if (firstSyncError) {
             throw firstSyncError;
           }
@@ -758,6 +1012,11 @@ export function AdminDashboard({
         );
       }
 
+      setOrders(mergedOrders);
+      setCoupons(mergedCoupons);
+      setExpenses(mergedExpenses);
+      setReviews(mergedReviews);
+      setSubscribers(mergedSubscribers);
       setCategories(mergedCategories);
       saveStoredCategories(mergedCategories, {
         markLocalChanges:
@@ -876,6 +1135,34 @@ export function AdminDashboard({
           if (!firstManualSyncErr) firstManualSyncErr = err;
         }
       }
+      if (coupons.length > 0) {
+        try {
+          await syncCouponsBatchToFirestore(coupons);
+        } catch (err) {
+          if (!firstManualSyncErr) firstManualSyncErr = err;
+        }
+      }
+      if (expenses.length > 0) {
+        try {
+          await syncExpensesBatchToFirestore(expenses);
+        } catch (err) {
+          if (!firstManualSyncErr) firstManualSyncErr = err;
+        }
+      }
+      if (reviews.length > 0) {
+        try {
+          await syncReviewsBatchToFirestore(reviews);
+        } catch (err) {
+          if (!firstManualSyncErr) firstManualSyncErr = err;
+        }
+      }
+      if (subscribers.length > 0) {
+        try {
+          await syncSubscribersBatchToFirestore(subscribers);
+        } catch (err) {
+          if (!firstManualSyncErr) firstManualSyncErr = err;
+        }
+      }
       if (firstManualSyncErr) {
         throw firstManualSyncErr;
       }
@@ -886,7 +1173,17 @@ export function AdminDashboard({
       setCloudSyncStatus('failed');
       setCloudSyncError(formatCloudSyncError(err));
     }
-  }, [connectVerifiedGoogleAdmin, settings, categories, products, orders]);
+  }, [
+    connectVerifiedGoogleAdmin,
+    settings,
+    categories,
+    products,
+    orders,
+    coupons,
+    expenses,
+    reviews,
+    subscribers,
+  ]);
 
   const dismissLiveToast = useCallback((id: string) => {
     const existingTimer = toastTimeoutsRef.current.get(id);
@@ -1446,10 +1743,15 @@ export function AdminDashboard({
       return;
     }
     if (data.product) {
+      const saved = data.product as Product;
       persistProducts(
-        products.map((item) => (item.id === p.id ? data.product : item)),
+        products.map((item) => (item.id === p.id ? saved : item)),
         true
       );
+      if (auth.currentUser) {
+        const idx = Math.max(0, products.findIndex((item) => item.id === p.id));
+        void saveProductToFirestore(saved, idx).catch(() => {});
+      }
     }
     fetchOverview(adminToken, { markLocalChanges: true });
   }
@@ -1618,6 +1920,14 @@ export function AdminDashboard({
     if (updatedProductsMap.size > 0) {
       const nextProducts = products.map((p) => updatedProductsMap.get(p.id) || p);
       persistProducts(nextProducts, true);
+      if (auth.currentUser) {
+        void Promise.all(
+          Array.from(updatedProductsMap.values()).map((prod) => {
+            const idx = Math.max(0, nextProducts.findIndex((item) => item.id === prod.id));
+            return saveProductToFirestore(prod, idx);
+          })
+        ).catch(() => {});
+      }
       await fetchOverview(adminToken, { markLocalChanges: true });
     }
   }
@@ -1643,6 +1953,9 @@ export function AdminDashboard({
     });
     const data = await res.json();
     if (res.ok) {
+      if (data.order && auth.currentUser) {
+        void syncOrderToFirestoreAsAdmin(data.order as Order).catch(() => {});
+      }
       setPosItems([]);
       setPosCustomer('');
       setPosPhone('');
@@ -1664,7 +1977,11 @@ export function AdminDashboard({
       },
       body: JSON.stringify({ code: newCouponCode.trim(), discountPercent: Number(newCouponPct) }),
     });
+    const data = await res.json().catch(() => ({}));
     if (res.ok) {
+      if (data.coupon && auth.currentUser) {
+        void saveCouponToFirestore(data.coupon as Coupon).catch(() => {});
+      }
       setNewCouponCode('');
       fetchOverview(adminToken);
     }
@@ -1688,7 +2005,13 @@ export function AdminDashboard({
       },
       body: JSON.stringify(payload),
     });
-    if (res.ok) await fetchOverview(adminToken);
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      if (data.expense && auth.currentUser) {
+        void saveExpenseToFirestore(data.expense as Expense).catch(() => {});
+      }
+      await fetchOverview(adminToken);
+    }
   }
 
   async function handleDeleteExpense(id: string) {
@@ -1701,7 +2024,12 @@ export function AdminDashboard({
         Authorization: `Bearer ${adminToken}`,
       },
     });
-    if (res.ok) await fetchOverview(adminToken);
+    if (res.ok) {
+      if (auth.currentUser) {
+        void deleteExpenseFromFirestore(id).catch(() => {});
+      }
+      await fetchOverview(adminToken);
+    }
   }
 
   async function handleToggleReviewVerified(review: ProductReview) {
@@ -1716,7 +2044,13 @@ export function AdminDashboard({
       },
       body: JSON.stringify({ verifiedPurchase: !review.verifiedPurchase }),
     });
-    if (res.ok) await fetchOverview(adminToken);
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      if (data.review && auth.currentUser) {
+        void saveReviewToFirestore(data.review as ProductReview).catch(() => {});
+      }
+      await fetchOverview(adminToken);
+    }
   }
 
   async function handleDeleteReview(id: string) {
@@ -1729,7 +2063,12 @@ export function AdminDashboard({
         Authorization: `Bearer ${adminToken}`,
       },
     });
-    if (res.ok) await fetchOverview(adminToken);
+    if (res.ok) {
+      if (auth.currentUser) {
+        void deleteReviewFromFirestore(id).catch(() => {});
+      }
+      await fetchOverview(adminToken);
+    }
   }
 
   async function handleToggleHomeFiveStarReviews(nextValue: boolean) {

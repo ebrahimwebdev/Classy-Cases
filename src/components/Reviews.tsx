@@ -1,5 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, MessageSquarePlus, Star } from 'lucide-react';
+import { auth } from '../lib/firebase';
+import {
+  fetchPublicReviewsFromFirestore,
+  saveReviewToFirestore,
+} from '../services/catalogFirestore';
 import type { ProductReview } from '../types';
 
 interface ReviewsProps {
@@ -78,14 +83,46 @@ export function Reviews({
     setLoading(true);
     setError('');
     try {
-      const res = await fetch(`/api/products/${encodeURIComponent(productId)}/reviews`, {
-        signal,
-      });
-      if (!res.ok) {
+      const [apiRes, firestoreRes] = await Promise.allSettled([
+        fetch(`/api/products/${encodeURIComponent(productId)}/reviews`, { signal }).then(async (res) => {
+          if (!res.ok) throw new Error('Unable to load reviews');
+          return (await res.json()) as ReviewsResponse;
+        }),
+        fetchPublicReviewsFromFirestore(),
+      ]);
+
+      if (signal?.aborted) return;
+
+      const apiData = apiRes.status === 'fulfilled' ? apiRes.value : null;
+      const firestoreList =
+        firestoreRes.status === 'fulfilled'
+          ? firestoreRes.value.filter((r) => r.productId === productId)
+          : [];
+
+      if (!apiData && firestoreList.length === 0) {
         throw new Error('Unable to load reviews');
       }
-      const json = (await res.json()) as ReviewsResponse;
-      setData(json);
+
+      const baseReviews = apiData?.reviews || [];
+      const seenIds = new Set(baseReviews.map((r) => r.id));
+      const extraFromFirestore = firestoreList.filter((r) => !seenIds.has(r.id));
+      const mergedReviews = [...extraFromFirestore, ...baseReviews];
+
+      const totalCount = mergedReviews.length;
+      const sum = mergedReviews.reduce((acc, r) => acc + r.rating, 0);
+      const averageRating = totalCount > 0 ? Number((sum / totalCount).toFixed(1)) : 0;
+      const ratingBreakdown: Record<number, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+      for (const r of mergedReviews) {
+        const bucket = Math.min(5, Math.max(1, Math.round(r.rating)));
+        ratingBreakdown[bucket] = (ratingBreakdown[bucket] || 0) + 1;
+      }
+
+      setData({
+        reviews: mergedReviews,
+        averageRating,
+        totalCount,
+        ratingBreakdown,
+      });
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       setError('Could not load customer reviews right now.');
@@ -121,6 +158,12 @@ export function Reviews({
       if (!res.ok) {
         setSubmitError(json.error || 'Could not post review');
         return;
+      }
+      if (json.review && auth.currentUser?.emailVerified) {
+        void saveReviewToFirestore({
+          ...(json.review as ProductReview),
+          verifiedPurchase: false,
+        }).catch(() => {});
       }
       setAuthorName('');
       setComment('');

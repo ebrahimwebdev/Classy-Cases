@@ -23,6 +23,7 @@ import {
 import { useCart, type CartEntry, type CartOptionTag } from '../context/CartContext';
 import { useFirebaseAuth } from '../context/FirebaseAuthContext';
 import { formatTaka } from '../models/phoneCase';
+import { fetchPublicCouponsFromFirestore } from '../services/catalogFirestore';
 import { saveCustomerOrderToFirestore } from '../services/orderFirestore';
 import type { CustomerProfile, Order, PaymentMethod, Product } from '../types';
 
@@ -332,22 +333,49 @@ export function CheckoutModal({
 
   async function handleApplyCoupon() {
     setCouponMessage('');
-    if (!couponInput.trim()) return;
+    const normalized = couponInput.trim().toUpperCase();
+    if (!normalized) return;
     try {
       const res = await fetch('/api/coupons/validate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: couponInput.trim() }),
+        body: JSON.stringify({ code: normalized }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setAppliedCoupon(null);
-        setCouponMessage(data.error || 'Invalid code');
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.code) {
+        setAppliedCoupon(data);
+        setCouponMessage(`${data.code} applied (${data.discountPercent}% off)`);
         return;
       }
-      setAppliedCoupon(data);
-      setCouponMessage(`${data.code} applied (${data.discountPercent}% off)`);
+
+      const cloudCoupons = await fetchPublicCouponsFromFirestore().catch(() => []);
+      const cloudMatch = cloudCoupons.find(
+        (c) => c.active !== false && c.code.trim().toUpperCase() === normalized
+      );
+      if (cloudMatch) {
+        const matched = { code: cloudMatch.code, discountPercent: cloudMatch.discountPercent };
+        setAppliedCoupon(matched);
+        setCouponMessage(`${matched.code} applied (${matched.discountPercent}% off)`);
+        return;
+      }
+
+      setAppliedCoupon(null);
+      setCouponMessage(data.error || 'Invalid code');
     } catch {
+      try {
+        const cloudCoupons = await fetchPublicCouponsFromFirestore();
+        const cloudMatch = cloudCoupons.find(
+          (c) => c.active !== false && c.code.trim().toUpperCase() === normalized
+        );
+        if (cloudMatch) {
+          const matched = { code: cloudMatch.code, discountPercent: cloudMatch.discountPercent };
+          setAppliedCoupon(matched);
+          setCouponMessage(`${matched.code} applied (${matched.discountPercent}% off)`);
+          return;
+        }
+      } catch {
+        // ignore fallback failure
+      }
       setCouponMessage('Could not verify promo code');
     }
   }

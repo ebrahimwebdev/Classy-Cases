@@ -32,6 +32,7 @@ service cloud.firestore {
         && request.auth.token.email_verified == true
         && request.auth.token.email is string
         && request.auth.token.email.lower() in [
+          'classycases.bd@gmail.com',
           'ibrahimzadran.info@gmail.com',
           'mdebrahim.contact@gmail.com',
           'official.fashionlife@gmail.com'
@@ -669,6 +670,136 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCoupon(data, couponId) {
+      return data.keys().hasAll([
+          'id',
+          'code',
+          'discountPercent',
+          'active',
+          'createdAt',
+          'updatedAt',
+          'updatedByUid'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'code',
+          'discountPercent',
+          'active',
+          'createdAt',
+          'updatedAt',
+          'updatedByUid'
+        ])
+        && data.id is string && data.id == couponId && data.id.size() >= 1 && data.id.size() <= 64 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 40
+        && data.discountPercent is number && data.discountPercent >= 1 && data.discountPercent <= 90
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidExpense(data, expenseId) {
+      return data.keys().hasAll([
+          'id',
+          'title',
+          'category',
+          'amount',
+          'date',
+          'note',
+          'createdAtIso',
+          'createdAt',
+          'updatedAt',
+          'updatedByUid'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'title',
+          'category',
+          'amount',
+          'date',
+          'note',
+          'createdAtIso',
+          'createdAt',
+          'updatedAt',
+          'updatedByUid'
+        ])
+        && data.id is string && data.id == expenseId && data.id.size() >= 1 && data.id.size() <= 64 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.amount is number && data.amount > 0 && data.amount <= 100000000
+        && data.date is string && data.date.size() <= 40
+        && data.note is string && data.note.size() <= 400
+        && data.createdAtIso is string && data.createdAtIso.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidReview(data, reviewId) {
+      return data.keys().hasAll([
+          'id',
+          'productId',
+          'authorName',
+          'deviceModel',
+          'rating',
+          'comment',
+          'verifiedPurchase',
+          'createdAtIso',
+          'createdAt',
+          'updatedAt',
+          'updatedByUid'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'productId',
+          'authorName',
+          'deviceModel',
+          'rating',
+          'comment',
+          'verifiedPurchase',
+          'createdAtIso',
+          'createdAt',
+          'updatedAt',
+          'updatedByUid'
+        ])
+        && data.id is string && data.id == reviewId && data.id.size() >= 1 && data.id.size() <= 64 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 64
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
+        && data.deviceModel is string && data.deviceModel.size() <= 100
+        && data.rating is number && data.rating >= 1 && data.rating <= 5
+        && data.comment is string && data.comment.size() >= 1 && data.comment.size() <= 1000
+        && data.verifiedPurchase is bool
+        && data.createdAtIso is string && data.createdAtIso.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidSubscriber(data, subscriberId) {
+      return data.keys().hasAll([
+          'id',
+          'email',
+          'subscribedAtIso',
+          'createdAt',
+          'updatedAt',
+          'updatedByUid'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'email',
+          'subscribedAtIso',
+          'createdAt',
+          'updatedAt',
+          'updatedByUid'
+        ])
+        && data.id is string && data.id == subscriberId && data.id.size() >= 1 && data.id.size() <= 64 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.subscribedAtIso is string && data.subscribedAtIso.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid;
+    }
+
     // Connection test document (read-only ping)
     match /test/connection {
       allow get: if true;
@@ -1067,6 +1198,127 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isVerifiedAdminToken() && isValidId(userId);
+    }
+
+    // Promotional coupons (active coupons readable for checkout validation, admin-managed)
+    match /coupons/{couponId} {
+      allow get: if isValidId(couponId) && (isAdmin() || (resource != null && existing().active == true));
+      allow list: if existing().active == true || isVerifiedAdminToken();
+
+      allow create: if isAdmin()
+        && isValidId(couponId)
+        && isValidCoupon(incoming(), couponId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(couponId)
+        && isValidCoupon(incoming(), couponId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'code',
+          'discountPercent',
+          'active',
+          'updatedAt',
+          'updatedByUid'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(couponId);
+    }
+
+    // Operational accounting expenses (strictly admin-only)
+    match /expenses/{expenseId} {
+      allow get: if isValidId(expenseId) && isAdmin();
+      allow list: if isVerifiedAdminToken();
+
+      allow create: if isAdmin()
+        && isValidId(expenseId)
+        && isValidExpense(incoming(), expenseId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(expenseId)
+        && isValidExpense(incoming(), expenseId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdAtIso == existing().createdAtIso
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'category',
+          'amount',
+          'date',
+          'note',
+          'updatedAt',
+          'updatedByUid'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(expenseId);
+    }
+
+    // Customer product reviews (publicly readable, admin-synced/moderated or signed-in verified author)
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId) && (isAdmin() || (resource != null && existing().rating >= 1 && existing().rating <= 5));
+      allow list: if (existing().rating >= 1 && existing().rating <= 5) || isVerifiedAdminToken();
+
+      allow create: if isValidId(reviewId)
+        && isValidReview(incoming(), reviewId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isSignedIn()
+            && request.auth.token.email_verified == true
+            && incoming().verifiedPurchase == false
+          )
+        );
+
+      allow update: if isAdmin()
+        && isValidId(reviewId)
+        && isValidReview(incoming(), reviewId)
+        && incoming().id == existing().id
+        && incoming().productId == existing().productId
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdAtIso == existing().createdAtIso
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'verifiedPurchase',
+          'updatedAt',
+          'updatedByUid'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(reviewId);
+    }
+
+    // Newsletter subscribers (contains PII email, strictly admin-only)
+    match /subscribers/{subscriberId} {
+      allow get: if isValidId(subscriberId) && isAdmin();
+      allow list: if isVerifiedAdminToken();
+
+      allow create: if isAdmin()
+        && isValidId(subscriberId)
+        && isValidSubscriber(incoming(), subscriberId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(subscriberId)
+        && isValidSubscriber(incoming(), subscriberId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'email',
+          'subscribedAtIso',
+          'updatedAt',
+          'updatedByUid'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(subscriberId);
     }
   }
 }

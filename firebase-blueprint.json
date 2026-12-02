@@ -711,6 +711,72 @@
         "updatedAt",
         "updatedByUid"
       ]
+    },
+    "Coupon": {
+      "title": "Coupon",
+      "description": "Promotional discount coupon code managed by verified store admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "discountPercent": { "type": "number" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "required": ["id", "code", "discountPercent", "active", "createdAt", "updatedAt", "updatedByUid"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Operational business expense entry managed by verified store admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "maxLength": 40 },
+        "note": { "type": "string", "maxLength": 400 },
+        "createdAtIso": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "required": ["id", "title", "category", "amount", "date", "note", "createdAtIso", "createdAt", "updatedAt", "updatedByUid"]
+    },
+    "ProductReview": {
+      "title": "ProductReview",
+      "description": "Customer product review displayed on product pages and storefront testimonials.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "deviceModel": { "type": "string", "maxLength": 100 },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "verifiedPurchase": { "type": "boolean" },
+        "createdAtIso": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "required": ["id", "productId", "authorName", "deviceModel", "rating", "comment", "verifiedPurchase", "createdAtIso", "createdAt", "updatedAt", "updatedByUid"]
+    },
+    "NewsletterSubscriber": {
+      "title": "NewsletterSubscriber",
+      "description": "Newsletter subscriber email record visible strictly to verified admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "subscribedAtIso": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "required": ["id", "email", "subscribedAtIso", "createdAt", "updatedAt", "updatedByUid"]
     }
   },
   "firestore": {
@@ -749,6 +815,22 @@
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/CustomerOrder" },
       "description": "Authenticated customer purchase orders synced to Firestore for real-time order status and courier tracking."
+    },
+    "/coupons/{couponId}": {
+      "schema": { "$ref": "#/entities/Coupon" },
+      "description": "Promotional discount coupons managed by verified admins."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Admin-only accounting expenses."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/ProductReview" },
+      "description": "Customer product reviews readable publicly and moderated by verified admins."
+    },
+    "/subscribers/{subscriberId}": {
+      "schema": { "$ref": "#/entities/NewsletterSubscriber" },
+      "description": "Admin-only newsletter subscriber email list."
     }
   }
 }

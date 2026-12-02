@@ -1,12 +1,12 @@
 {
-  "projectId": "linen-castle-llvvl",
-  "appId": "1:646947330679:web:e1ef09d06b78dc4bb20472",
-  "apiKey": "AIzaSyA95f1tCuspbBZplWTbifvOM9IXIrKIO4M",
-  "authDomain": "linen-castle-llvvl.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-classycases-53d4ec27-b8aa-49b6-8aad-a7c07d3759a5",
-  "storageBucket": "linen-castle-llvvl.firebasestorage.app",
-  "messagingSenderId": "646947330679",
+  "projectId": "gen-lang-client-0967449491",
+  "appId": "1:300690864535:web:56f008842ef2ac232bacd2",
+  "apiKey": "AIzaSyAC29NkGvseAPwUeYt78BwZmpltzQ62Ms4",
+  "authDomain": "gen-lang-client-0967449491.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-classycases-8312abcc-0fb5-43d4-81b8-cf3c449a0b76",
+  "storageBucket": "gen-lang-client-0967449491.firebasestorage.app",
+  "messagingSenderId": "300690864535",
   "measurementId": "",
-  "oAuthClientId": "646947330679-3lbhg5kmf8crcin4rk3f6odggcc4bhc3.apps.googleusercontent.com",
+  "oAuthClientId": "300690864535-um2ke966rmifrgce3lpj0j6vbiifeu6m.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

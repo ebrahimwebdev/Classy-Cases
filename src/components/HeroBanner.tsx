@@ -221,11 +221,11 @@ export function HeroBanner({
         });
       }
 
-      // Optional non-blocking Firestore sync in background with short timeout
+      // Optional non-blocking Firestore sync in background with 8s timeout for slower mobile connections
       void (async () => {
         try {
           const timeoutPromise = new Promise<null>((resolve) =>
-            window.setTimeout(() => resolve(null), 2500)
+            window.setTimeout(() => resolve(null), 8000)
           );
           const remoteResult = await Promise.race([
             Promise.all([

@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   serverTimestamp,
@@ -284,10 +285,27 @@ export async function saveCustomerOrderToFirestore(order: Order): Promise<void> 
   }
 }
 
+export async function fetchAdminOrdersFromFirestore(): Promise<Order[]> {
+  try {
+    const snapshot = await getDocs(collection(db, ORDERS_COLLECTION));
+    return snapshot.docs
+      .map((docSnap) => normalizeOrderDoc(docSnap.id, docSnap.data() as Record<string, unknown>))
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, ORDERS_COLLECTION);
+  }
+}
+
+function resolveOrderOwnerUid(order: Order): string {
+  const uid = order.firebaseUid?.trim();
+  if (uid) return uid;
+  return order.source === 'POS' ? 'pos' : 'guest';
+}
+
 export async function syncOrderToFirestoreAsAdmin(order: Order): Promise<void> {
   const currentUser = auth.currentUser;
-  const ownerUid = order.firebaseUid?.trim();
-  if (!currentUser || !ownerUid || !order.items || order.items.length === 0) return;
+  if (!currentUser || !order.items || order.items.length === 0) return;
+  const ownerUid = resolveOrderOwnerUid(order);
 
   const safeId = sanitizeOrderId(order.id);
   const path = `${ORDERS_COLLECTION}/${safeId}`;
@@ -310,7 +328,7 @@ export async function syncCustomerOrdersBatchToFirestoreAsAdmin(orders: Order[])
   if (!currentUser) return;
 
   const eligible = orders.filter(
-    (ord) => Boolean(ord.firebaseUid?.trim()) && Array.isArray(ord.items) && ord.items.length > 0
+    (ord) => Array.isArray(ord.items) && ord.items.length > 0
   );
   if (eligible.length === 0) return;
 
@@ -331,7 +349,7 @@ export async function syncCustomerOrdersBatchToFirestoreAsAdmin(orders: Order[])
         if (snap?.exists()) {
           batch.update(ref, buildAdminOrderUpdatePayload(ord));
         } else {
-          batch.set(ref, buildValidatedOrderPayload(ord, ord.firebaseUid!.trim()));
+          batch.set(ref, buildValidatedOrderPayload(ord, resolveOrderOwnerUid(ord)));
         }
       }
       await batch.commit();

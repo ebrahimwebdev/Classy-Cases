@@ -446,6 +446,7 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
     let resolvedServerCategories: Category[] = [];
     let resolvedServerProducts: Product[] = [];
     let serverCatalogModified = false;
+    let serverCategoriesModified = false;
     let serverIsDefault = true;
 
     try {
@@ -485,7 +486,7 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
       }
       candidates.sort((a, b) => (b.ts !== a.ts ? b.ts - a.ts : b.rank - a.rank));
       resolvedServerSettings = candidates[0]?.item || serverSettings || cachedSettings || null;
-      const serverCategoriesModified =
+      serverCategoriesModified =
         Boolean(data?.categoriesModified) || !areCategoriesAtFactoryDefault(serverCategories);
       const shouldPreferCachedCategories =
         !serverCategoriesModified &&
@@ -518,11 +519,11 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
       setStorefrontLoaded(true);
     }
 
-    // Optional background Firestore check with strict 2.5s timeout so it never slows first load
+    // Background Firestore check (non-blocking after initial render) with 8s timeout for mobile networks
     void (async () => {
       try {
         const timeoutPromise = new Promise<null>((resolve) =>
-          window.setTimeout(() => resolve(null), 2500)
+          window.setTimeout(() => resolve(null), 8000)
         );
         const remoteRes = await Promise.race([
           Promise.allSettled([
@@ -551,21 +552,24 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
         const shouldUseRemoteSettings = Boolean(firestoreSettings && remoteTs > currentTs);
         const nextSettings = shouldUseRemoteSettings ? firestoreSettings : resolvedServerSettings;
 
-        const nextCategories =
+        const useFirestoreCategories =
           firestoreCategories.length > 0 &&
-          (resolvedServerCategories.length === 0 || shouldUseRemoteSettings)
-            ? firestoreCategories
-            : resolvedServerCategories;
+          (resolvedServerCategories.length === 0 ||
+            shouldUseRemoteSettings ||
+            !serverCategoriesModified);
+        const nextCategories = useFirestoreCategories
+          ? firestoreCategories
+          : resolvedServerCategories;
 
         if (shouldUseRemoteSettings && nextSettings) {
           setSettings(nextSettings);
           setLogoImgFailed(false);
         }
-        if (nextCategories.length > 0 && nextCategories !== resolvedServerCategories) {
+        if (nextCategories.length > 0 && useFirestoreCategories) {
           setFailedCatImages({});
           setCategories(nextCategories);
         }
-        if (shouldUseRemoteSettings || nextCategories !== resolvedServerCategories) {
+        if (shouldUseRemoteSettings || useFirestoreCategories) {
           saveCachedStorefrontMeta(nextSettings, nextCategories);
         }
 
@@ -581,7 +585,7 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
           firestoreProducts.length > 0 &&
           (resolvedServerProducts.length === 0 ||
             maxRemoteProdTs > maxServerProdTs ||
-            (!serverCatalogModified && !maxServerProdTs));
+            !serverCatalogModified);
 
         if (useFirestoreProducts) {
           syncWithServerCatalog(firestoreProducts, true);

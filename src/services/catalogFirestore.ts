@@ -20,6 +20,7 @@ import type {
   ProductVariant,
   ProductVariantOption,
   StoreSettings,
+  Subscriber,
 } from '../types';
 
 const PRODUCTS_COLLECTION = 'products';
@@ -28,6 +29,7 @@ const ADMIN_CONFIG_COLLECTION = 'adminConfig';
 const COUPONS_COLLECTION = 'coupons';
 const EXPENSES_COLLECTION = 'expenses';
 const REVIEWS_COLLECTION = 'reviews';
+const SUBSCRIBERS_COLLECTION = 'subscribers';
 const DEFAULT_DOC_ID = 'default';
 
 const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
@@ -490,6 +492,24 @@ export async function saveStoreSettingsToFirestore(settings: StoreSettings): Pro
   }
 }
 
+export async function fetchPublicCouponsFromFirestore(): Promise<Coupon[]> {
+  try {
+    const q = query(collection(db, COUPONS_COLLECTION), where('active', '==', true));
+    const snapshot = await getDocs(q);
+    return snapshot.docs.map((docSnap) => {
+      const d = docSnap.data() as Record<string, unknown>;
+      return {
+        id: docSnap.id,
+        code: typeof d.code === 'string' ? d.code : '',
+        discountPercent: typeof d.discountPercent === 'number' ? d.discountPercent : 10,
+        active: d.active !== false,
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, COUPONS_COLLECTION);
+  }
+}
+
 export async function fetchAdminCouponsFromFirestore(): Promise<Coupon[]> {
   try {
     const snapshot = await getDocs(collection(db, COUPONS_COLLECTION));
@@ -520,8 +540,8 @@ export async function saveCouponToFirestore(coupon: Coupon): Promise<void> {
       : null;
     await setDoc(docRef, {
       id: safeId,
-      code: (coupon.code || '').trim().slice(0, 40),
-      discountPercent: Math.min(100, Math.max(1, Number(coupon.discountPercent) || 10)),
+      code: ((coupon.code || 'COUPON').trim().toUpperCase()).slice(0, 40),
+      discountPercent: Math.min(90, Math.max(1, Math.round(Number(coupon.discountPercent) || 10))),
       active: coupon.active !== false,
       createdAt: existingCreatedAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -578,17 +598,20 @@ export async function saveExpenseToFirestore(expense: Expense): Promise<void> {
   const docRef = doc(db, EXPENSES_COLLECTION, safeId);
   try {
     const existingSnap = await getDoc(docRef);
-    const existingCreatedAt = existingSnap.exists()
-      ? ((existingSnap.data() as { createdAt?: Timestamp }).createdAt ?? null)
-      : null;
+    const existingData = existingSnap.exists() ? (existingSnap.data() as Record<string, unknown>) : null;
+    const existingCreatedAt = (existingData?.createdAt as Timestamp | undefined) ?? null;
+    const preservedCreatedAtIso =
+      typeof existingData?.createdAtIso === 'string' && existingData.createdAtIso
+        ? existingData.createdAtIso
+        : (expense.createdAt || new Date().toISOString()).slice(0, 64);
     await setDoc(docRef, {
       id: safeId,
       title: (expense.title || 'Expense').trim().slice(0, 160),
       category: (expense.category || 'General').trim().slice(0, 80),
-      amount: Math.max(0, Number(expense.amount) || 0),
+      amount: Math.min(100000000, Math.max(0.01, Number(expense.amount) || 1)),
       date: (expense.date || '').trim().slice(0, 40),
       note: (expense.note || '').trim().slice(0, 400),
-      createdAtIso: (expense.createdAt || new Date().toISOString()).slice(0, 64),
+      createdAtIso: preservedCreatedAtIso,
       createdAt: existingCreatedAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
       updatedByUid: currentUser.uid,
@@ -619,19 +642,21 @@ export async function syncExpensesBatchToFirestore(expenses: Expense[]): Promise
 export async function fetchPublicReviewsFromFirestore(): Promise<ProductReview[]> {
   try {
     const snapshot = await getDocs(collection(db, REVIEWS_COLLECTION));
-    return snapshot.docs.map((docSnap) => {
-      const d = docSnap.data() as Record<string, unknown>;
-      return {
-        id: docSnap.id,
-        productId: typeof d.productId === 'string' ? d.productId : '',
-        authorName: typeof d.authorName === 'string' ? d.authorName : 'Customer',
-        deviceModel: typeof d.deviceModel === 'string' ? d.deviceModel : '',
-        rating: typeof d.rating === 'number' ? d.rating : 5,
-        comment: typeof d.comment === 'string' ? d.comment : '',
-        verifiedPurchase: Boolean(d.verifiedPurchase),
-        createdAt: typeof d.createdAtIso === 'string' ? d.createdAtIso : new Date().toISOString(),
-      };
-    });
+    return snapshot.docs
+      .map((docSnap) => {
+        const d = docSnap.data() as Record<string, unknown>;
+        return {
+          id: docSnap.id,
+          productId: typeof d.productId === 'string' ? d.productId : '',
+          authorName: typeof d.authorName === 'string' ? d.authorName : 'Customer',
+          deviceModel: typeof d.deviceModel === 'string' ? d.deviceModel : '',
+          rating: typeof d.rating === 'number' ? d.rating : 5,
+          comment: typeof d.comment === 'string' ? d.comment : '',
+          verifiedPurchase: Boolean(d.verifiedPurchase),
+          createdAt: typeof d.createdAtIso === 'string' ? d.createdAtIso : new Date().toISOString(),
+        };
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, REVIEWS_COLLECTION);
   }
@@ -645,18 +670,35 @@ export async function saveReviewToFirestore(review: ProductReview): Promise<void
   const docRef = doc(db, REVIEWS_COLLECTION, safeId);
   try {
     const existingSnap = await getDoc(docRef);
-    const existingCreatedAt = existingSnap.exists()
-      ? ((existingSnap.data() as { createdAt?: Timestamp }).createdAt ?? null)
-      : null;
+    const existingData = existingSnap.exists() ? (existingSnap.data() as Record<string, unknown>) : null;
+    const existingCreatedAt = (existingData?.createdAt as Timestamp | undefined) ?? null;
     await setDoc(docRef, {
       id: safeId,
-      productId: (review.productId || 'prod').trim().slice(0, 64),
-      authorName: (review.authorName || 'Customer').trim().slice(0, 80),
-      deviceModel: (review.deviceModel || '').trim().slice(0, 100),
-      rating: Math.min(5, Math.max(1, Math.round(Number(review.rating) || 5))),
-      comment: (review.comment || '').trim().slice(0, 1000),
+      productId:
+        typeof existingData?.productId === 'string' && existingData.productId
+          ? existingData.productId
+          : (review.productId || 'prod').trim().slice(0, 64),
+      authorName:
+        typeof existingData?.authorName === 'string' && existingData.authorName
+          ? existingData.authorName
+          : (review.authorName || 'Customer').trim().slice(0, 80),
+      deviceModel:
+        typeof existingData?.deviceModel === 'string'
+          ? existingData.deviceModel
+          : (review.deviceModel || '').trim().slice(0, 100),
+      rating:
+        typeof existingData?.rating === 'number'
+          ? existingData.rating
+          : Math.min(5, Math.max(1, Math.round(Number(review.rating) || 5))),
+      comment:
+        typeof existingData?.comment === 'string' && existingData.comment
+          ? existingData.comment
+          : (review.comment || 'Great product').trim().slice(0, 1000),
       verifiedPurchase: Boolean(review.verifiedPurchase),
-      createdAtIso: (review.createdAt || new Date().toISOString()).slice(0, 64),
+      createdAtIso:
+        typeof existingData?.createdAtIso === 'string' && existingData.createdAtIso
+          ? existingData.createdAtIso
+          : (review.createdAt || new Date().toISOString()).slice(0, 64),
       createdAt: existingCreatedAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
       updatedByUid: currentUser.uid,
@@ -681,5 +723,57 @@ export async function syncReviewsBatchToFirestore(reviews: ProductReview[]): Pro
   if (!auth.currentUser) return;
   for (const rev of reviews) {
     await saveReviewToFirestore(rev);
+  }
+}
+
+export async function fetchAdminSubscribersFromFirestore(): Promise<Subscriber[]> {
+  try {
+    const snapshot = await getDocs(collection(db, SUBSCRIBERS_COLLECTION));
+    return snapshot.docs.map((docSnap) => {
+      const d = docSnap.data() as Record<string, unknown>;
+      return {
+        id: docSnap.id,
+        email: typeof d.email === 'string' ? d.email : '',
+        subscribedAt:
+          typeof d.subscribedAtIso === 'string' && d.subscribedAtIso
+            ? d.subscribedAtIso
+            : new Date().toISOString(),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, SUBSCRIBERS_COLLECTION);
+  }
+}
+
+export async function saveSubscriberToFirestore(subscriber: Subscriber): Promise<void> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) return;
+  const safeId = sanitizeDocId(subscriber.id, 'sub');
+  const path = `${SUBSCRIBERS_COLLECTION}/${safeId}`;
+  const docRef = doc(db, SUBSCRIBERS_COLLECTION, safeId);
+  try {
+    const existingSnap = await getDoc(docRef);
+    const existingCreatedAt = existingSnap.exists()
+      ? ((existingSnap.data() as { createdAt?: Timestamp }).createdAt ?? null)
+      : null;
+    await setDoc(docRef, {
+      id: safeId,
+      email: (subscriber.email || '').trim().toLowerCase().slice(0, 254),
+      subscribedAtIso: (subscriber.subscribedAt || new Date().toISOString()).slice(0, 64),
+      createdAt: existingCreatedAt || serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      updatedByUid: currentUser.uid,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function syncSubscribersBatchToFirestore(subscribers: Subscriber[]): Promise<void> {
+  if (!auth.currentUser) return;
+  for (const sub of subscribers) {
+    if (sub.email && sub.email.includes('@')) {
+      await saveSubscriberToFirestore(sub);
+    }
   }
 }

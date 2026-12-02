@@ -5,6 +5,11 @@ import {
   Star,
 } from 'lucide-react';
 import { formatTaka } from '../models/phoneCase';
+import {
+  fetchPublicProductsFromFirestore,
+  fetchPublicReviewsFromFirestore,
+} from '../services/catalogFirestore';
+import { loadStoredProducts } from '../services/productStorage';
 import { readInitialStoreBootstrap } from '../utils/storeBootstrap';
 
 export interface StorefrontReviewItem {
@@ -133,14 +138,107 @@ export function CustomerReviewsCarousel({
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch('/api/reviews', { signal: controller.signal, cache: 'no-store' })
-      .then(async (res) => {
+    Promise.allSettled([
+      fetch('/api/reviews', { signal: controller.signal, cache: 'no-store' }).then(async (res) => {
         if (!res.ok) throw new Error('Failed to load reviews');
         return (await res.json()) as StorefrontReviewsPayload;
-      })
-      .then((data) => {
-        setPayload(data);
-        saveCachedReviews(homeReviewsOnlyFiveStar, data);
+      }),
+      fetchPublicReviewsFromFirestore(),
+    ])
+      .then(async ([apiResult, firestoreResult]) => {
+        if (controller.signal.aborted) return;
+        const apiPayload = apiResult.status === 'fulfilled' ? apiResult.value : null;
+        const firestoreReviews = firestoreResult.status === 'fulfilled' ? firestoreResult.value : [];
+
+        if (!apiPayload && firestoreReviews.length === 0) {
+          return;
+        }
+
+        const baseReviews = apiPayload?.reviews || [];
+        const existingIds = new Set(baseReviews.map((r) => r.id));
+        const missingFirestore = firestoreReviews.filter((r) => !existingIds.has(r.id));
+
+        if (missingFirestore.length === 0 && apiPayload) {
+          setPayload(apiPayload);
+          saveCachedReviews(homeReviewsOnlyFiveStar, apiPayload);
+          return;
+        }
+
+        const cachedProducts = loadStoredProducts() || [];
+        const productById = new Map(cachedProducts.map((p) => [p.id, p]));
+        for (const rev of baseReviews) {
+          if (!productById.has(rev.productId)) {
+            productById.set(rev.productId, {
+              id: rev.productId,
+              title: rev.productTitle,
+              slug: rev.productId,
+              category: '',
+              brand: '',
+              brandModels: [],
+              price: rev.productPrice,
+              originalPrice: rev.productPrice,
+              discountPercent: 0,
+              stock: 1,
+              sku: '',
+              image: rev.productImage,
+              description: '',
+              active: true,
+              featured: false,
+              createdAt: rev.createdAt,
+            });
+          }
+        }
+
+        const needsRemoteProducts = missingFirestore.some((r) => !productById.has(r.productId));
+        if (needsRemoteProducts) {
+          try {
+            const remoteProducts = await fetchPublicProductsFromFirestore();
+            for (const p of remoteProducts) {
+              if (!productById.has(p.id)) {
+                productById.set(p.id, p);
+              }
+            }
+          } catch {
+            // Non-fatal: fallback to known product map
+          }
+        }
+
+        const cities = ['Dhaka', 'Chattogram', 'Sylhet', 'Rajshahi', 'Khulna', 'Cumilla', 'Gazipur', 'Narayanganj'];
+        const mappedFirestore: StorefrontReviewItem[] = missingFirestore
+          .filter((r) => (homeReviewsOnlyFiveStar !== false ? r.rating >= 5 : true))
+          .map((rev, idx) => {
+            const prod = productById.get(rev.productId) || cachedProducts[0];
+            return {
+              id: rev.id,
+              productId: prod?.id || rev.productId,
+              productTitle: prod?.title || 'Classy Cases Cover',
+              productImage: prod?.image || '',
+              productPrice: prod?.price || 0,
+              authorName: rev.authorName,
+              city: cities[idx % cities.length],
+              deviceModel: rev.deviceModel || prod?.brandModels?.[0] || 'Standard Fit',
+              rating: rev.rating,
+              comment: rev.comment,
+              verifiedPurchase: rev.verifiedPurchase,
+              createdAt: rev.createdAt,
+            };
+          });
+
+        const combined = [...mappedFirestore, ...baseReviews]
+          .filter((r) => (homeReviewsOnlyFiveStar !== false ? r.rating >= 5 : true))
+          .slice(0, 12);
+        const totalCount = combined.length;
+        const sum = combined.reduce((acc, r) => acc + r.rating, 0);
+        const fiveStarCount = combined.filter((r) => r.rating >= 5).length;
+
+        const mergedPayload: StorefrontReviewsPayload = {
+          reviews: combined,
+          averageRating: totalCount > 0 ? Number((sum / totalCount).toFixed(1)) : 5.0,
+          totalCount,
+          fiveStarPercent: totalCount > 0 ? Math.round((fiveStarCount / totalCount) * 100) : 100,
+        };
+        setPayload(mergedPayload);
+        saveCachedReviews(homeReviewsOnlyFiveStar, mergedPayload);
       })
       .catch((err) => {
         if (err instanceof DOMException && err.name === 'AbortError') return;

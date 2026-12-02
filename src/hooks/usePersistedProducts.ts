@@ -87,6 +87,18 @@ export function usePersistedProducts(options: UsePersistedProductsOptions = {}) 
     (serverProducts: Product[], serverCatalogModified: boolean): Product[] => {
       const stored = loadStoredProducts();
       if (!serverCatalogModified && stored && hasLocalCatalogChanges()) {
+        const meta = loadCatalogMeta();
+        if (meta.incompleteImages) {
+          const serverById = new Map(serverProducts.map((sp) => [sp.id, sp]));
+          const hydrated = stored.map((p) => {
+            if (p.image) return p;
+            const match = serverById.get(p.id);
+            return match?.image ? { ...p, image: match.image } : p;
+          });
+          setProductsState(filterActive(hydrated, activeOnly));
+          setHasCachedCatalog(true);
+          return hydrated;
+        }
         const visible = filterActive(stored, activeOnly);
         setProductsState(visible);
         setHasCachedCatalog(true);

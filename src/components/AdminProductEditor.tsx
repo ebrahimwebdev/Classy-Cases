@@ -44,6 +44,10 @@ import {
   getSubcategories,
   getTopLevelCategories,
 } from '../utils/categoryTree';
+import {
+  compressDataUrlToLimit,
+  normalizeImageUrlForFirestore,
+} from '../utils/imageCompress';
 import type { CategoryFormPayload } from './AdminInventoryCatalogViews';
 
 export interface PresetImageOption {
@@ -308,37 +312,19 @@ export function AdminProductEditor({
     });
 
     const lowerType = file.type.toLowerCase();
-    const directTypes = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif']);
-    if (file.size <= 450 * 1024 && directTypes.has(lowerType)) {
+    if (lowerType === 'image/gif' && rawDataUrl.length <= 200000) {
       return rawDataUrl;
     }
 
-    return await new Promise<string>((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => {
-        const maxDim = 1400;
-        const scale = Math.min(1, maxDim / Math.max(img.width || maxDim, img.height || maxDim));
-        const width = Math.max(1, Math.round((img.width || maxDim) * scale));
-        const height = Math.max(1, Math.round((img.height || maxDim) * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(rawDataUrl);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, width, height);
-        const outputType = lowerType === 'image/png' ? 'image/webp' : 'image/jpeg';
-        const compressed = canvas.toDataURL(outputType, 0.86);
-        const fallback = compressed.startsWith(`data:${outputType}`)
-          ? compressed
-          : canvas.toDataURL('image/jpeg', 0.86);
-        resolve(fallback.length < rawDataUrl.length || !directTypes.has(lowerType) ? fallback : rawDataUrl);
-      };
-      img.onerror = () => reject(new Error('Unsupported or corrupted image file. Please choose a PNG, JPG, or WEBP file.'));
-      img.src = rawDataUrl;
+    const compressed = await compressDataUrlToLimit(rawDataUrl, {
+      maxChars: 135000,
+      maxDimension: 960,
+      preferPng: false,
     });
+    if (!compressed) {
+      throw new Error('Unsupported or corrupted image file. Please choose a PNG, JPG, or WEBP file.');
+    }
+    return compressed;
   }
 
   async function handleFileRead(file: File, onLoaded: (dataUrl: string) => void) {
@@ -554,8 +540,15 @@ export function AdminProductEditor({
       customerPrompt: customerPrompt.trim(),
       seoTitle: seoTitle.trim(),
       seoDescription: seoDescription.trim(),
-      image: mainImage || presetImages[0]?.url || '',
-      galleryImages: galleryImages.slice(0, 4),
+      image:
+        normalizeImageUrlForFirestore(mainImage) ||
+        mainImage.trim() ||
+        presetImages[0]?.url ||
+        '',
+      galleryImages: galleryImages
+        .slice(0, 4)
+        .map((img) => normalizeImageUrlForFirestore(img) || img.trim())
+        .filter(Boolean),
       active,
       featured,
     };
@@ -568,6 +561,24 @@ export function AdminProductEditor({
   }
 
   const canSubmit = name.trim().length >= 2 && !saving && processingImages === 0;
+  const hasUnsavedChanges = Boolean(
+    editingProduct
+      ? name.trim() !== editingProduct.title ||
+          mainImage !== (editingProduct.image || presetImages[0]?.url || '') ||
+          fullDescription !== (editingProduct.description || '') ||
+          shortDescription !== (editingProduct.shortDescription || '') ||
+          sku !== (editingProduct.sku || '') ||
+          Number(regularPrice) !==
+            (editingProduct.originalPrice > editingProduct.price
+              ? editingProduct.originalPrice
+              : editingProduct.price) ||
+          Number(onHand) !== editingProduct.stock ||
+          mainCategory !== editingProduct.category ||
+          active !== (editingProduct.active !== false) ||
+          featured !== Boolean(editingProduct.featured) ||
+          JSON.stringify(galleryImages) !== JSON.stringify(editingProduct.galleryImages || [])
+      : name.trim().length > 0 || mainImage !== (presetImages[0]?.url || '')
+  );
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5 pb-12">
@@ -582,9 +593,16 @@ export function AdminProductEditor({
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
-          <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-            {editingProduct ? 'Edit Product' : 'Add New Product'}
-          </h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+              {editingProduct ? 'Edit Product' : 'Add New Product'}
+            </h1>
+            {hasUnsavedChanges && (
+              <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                Unsaved changes
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="flex items-center gap-2">
@@ -1930,6 +1948,46 @@ export function AdminProductEditor({
           </div>
         </div>
       )}
+
+      {/* Bottom Sticky Save Bar */}
+      <div className="sticky bottom-3 z-10 bg-white/95 dark:bg-slate-900/95 backdrop-blur border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+        <div className="text-xs text-slate-500 dark:text-slate-400">
+          {hasUnsavedChanges
+            ? 'You have unsaved edits. Save to update your live storefront.'
+            : editingProduct
+              ? 'All product changes up to date.'
+              : 'Fill in product details and click Create Product.'}
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={!canSubmit}
+            className={`px-4 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+              canSubmit
+                ? 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-xs'
+                : 'bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400 cursor-not-allowed'
+            }`}
+          >
+            <ClipboardCheck className="w-3.5 h-3.5" />
+            <span>
+              {processingImages > 0
+                ? 'Processing image...'
+                : saving
+                  ? 'Saving...'
+                  : editingProduct
+                    ? 'Save Changes'
+                    : 'Create Product'}
+            </span>
+          </button>
+        </div>
+      </div>
     </form>
   );
 }

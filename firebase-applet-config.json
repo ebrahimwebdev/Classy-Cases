@@ -1,12 +1,12 @@
 {
-  "projectId": "classy-cases",
-  "appId": "1:130476084683:web:fd732b86896bec98913a4e",
-  "apiKey": "AIzaSyD45GF20jMNMYkag5pfl6Y7WeucveJAvGg",
-  "authDomain": "classy-cases.firebaseapp.com",
+  "projectId": "linen-castle-llvvl",
+  "appId": "1:646947330679:web:e1ef09d06b78dc4bb20472",
+  "apiKey": "AIzaSyA95f1tCuspbBZplWTbifvOM9IXIrKIO4M",
+  "authDomain": "linen-castle-llvvl.firebaseapp.com",
   "firestoreDatabaseId": "ai-studio-classycases-53d4ec27-b8aa-49b6-8aad-a7c07d3759a5",
-  "storageBucket": "classy-cases.firebasestorage.app",
-  "messagingSenderId": "130476084683",
+  "storageBucket": "linen-castle-llvvl.firebasestorage.app",
+  "messagingSenderId": "646947330679",
   "measurementId": "",
-  "oAuthClientId": "130476084683-kecar8t10ae9je7rhvbber741og7qk5t.apps.googleusercontent.com",
+  "oAuthClientId": "646947330679-3lbhg5kmf8crcin4rk3f6odggcc4bhc3.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

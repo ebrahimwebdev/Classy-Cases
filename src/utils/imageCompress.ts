@@ -85,7 +85,11 @@ export async function compressDataUrlToLimit(
         const ctx = canvas.getContext('2d');
         if (!ctx) return normalized;
         ctx.drawImage(img, 0, 0, w, h);
-        return canvas.toDataURL(mime, quality);
+        const out = canvas.toDataURL(mime, quality);
+        if (mime === 'image/webp' && out.startsWith('data:image/png')) {
+          return canvas.toDataURL('image/jpeg', quality);
+        }
+        return out;
       };
 
       let candidate = preferPng

@@ -119,7 +119,8 @@ export function HeroBanner({
     (
       nextSlides: HeroVideoSlide[],
       activeConfig: HeroPlaybackConfig | null,
-      forceSelectActiveId = false
+      forceSelectActiveId = false,
+      persistCache = true
     ) => {
       const nextJson = JSON.stringify(nextSlides);
       const slidesChanged = nextJson !== lastSlidesJsonRef.current;
@@ -168,12 +169,14 @@ export function HeroBanner({
         hasAppliedInitialSelectionRef.current = true;
       }
 
-      saveCachedHeroState(nextSlides, {
-        activeSlideId: incomingActiveId || nextSlides[0]?.id || '',
-        autoAdvanceSeconds: nextAutoAdvance,
-        mobileLayout: nextMobileLayout,
-        updatedAtMs: activeConfig?.updatedAtMs,
-      });
+      if (persistCache) {
+        saveCachedHeroState(nextSlides, {
+          activeSlideId: incomingActiveId || nextSlides[0]?.id || '',
+          autoAdvanceSeconds: nextAutoAdvance,
+          mobileLayout: nextMobileLayout,
+          updatedAtMs: activeConfig?.updatedAtMs,
+        });
+      }
     },
     []
   );
@@ -182,6 +185,7 @@ export function HeroBanner({
     async (forceSelectActiveId = false) => {
       let currentServerSlides: HeroVideoSlide[] = [];
       let currentServerConfig: HeroPlaybackConfig | null = null;
+      const cachedHero = loadCachedHeroState();
       try {
         const serverRes = (await fetch('/api/hero-videos', { cache: 'no-store' })
           .then((r) => (r.ok ? r.json() : null))
@@ -200,12 +204,18 @@ export function HeroBanner({
           serverConfig: currentServerConfig,
           remoteSlides: [],
           remoteConfig: null,
+          cached: cachedHero,
         });
-        applyResolvedHero(immediate.slides, immediate.config, forceSelectActiveId);
+        applyResolvedHero(
+          immediate.slides,
+          immediate.config,
+          forceSelectActiveId,
+          immediate.source !== 'default'
+        );
       } catch {
         setHeroReady((ready) => {
           if (!ready) {
-            setSlides(DEFAULT_HERO_VIDEO_SLIDES);
+            setSlides(cachedHero?.slides || DEFAULT_HERO_VIDEO_SLIDES);
           }
           return true;
         });
@@ -233,9 +243,10 @@ export function HeroBanner({
             serverConfig: currentServerConfig,
             remoteSlides,
             remoteConfig,
+            cached: cachedHero,
           });
           if (resolved.source === 'firestore') {
-            applyResolvedHero(resolved.slides, resolved.config, forceSelectActiveId);
+            applyResolvedHero(resolved.slides, resolved.config, forceSelectActiveId, true);
           }
         } catch {
           // Non-fatal: server hero state already rendered

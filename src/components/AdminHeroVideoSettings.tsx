@@ -24,6 +24,8 @@ import {
   fetchAdminHeroSlides,
   fetchPublicHeroConfig,
   isValidHeroVideoUrl,
+  loadCachedHeroState,
+  normalizeHeroAssetUrl,
   resolveLatestHeroState,
   sanitizeSlideId,
   saveHeroConfigToFirestore,
@@ -205,11 +207,16 @@ export function AdminHeroVideoSettings({
   const [previewVideoError, setPreviewVideoError] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const preserveFilenameRef = useRef<string>('');
+  const lastSavedSnapshotRef = useRef<string>('');
 
   const selectedSlide = useMemo(
     () => slides.find((s) => s.id === selectedSlideId) || slides[0] || DEFAULT_HERO_VIDEO_SLIDES[0],
     [slides, selectedSlideId]
   );
+  const hasUnsavedChanges = useMemo(() => {
+    if (!lastSavedSnapshotRef.current) return false;
+    return JSON.stringify({ slides, heroConfig }) !== lastSavedSnapshotRef.current;
+  }, [slides, heroConfig]);
 
   useEffect(() => {
     setPreviewVideoError(false);
@@ -325,6 +332,7 @@ export function AdminHeroVideoSettings({
         serverConfig: serverRes?.config || null,
         remoteSlides,
         remoteConfig,
+        cached: loadCachedHeroState(),
       });
 
       const nextSlides = resolved.slides;
@@ -334,22 +342,32 @@ export function AdminHeroVideoSettings({
           ? resolved.config.activeSlideId
           : nextSlides[0]?.id || DEFAULT_HERO_VIDEO_SLIDES[0].id;
 
-      setSlides(nextSlides);
-      setSelectedSlideId(preferred);
-      setHeroConfig({
+      const resolvedConfig: HeroPlaybackConfig = {
         ...(resolved.config || DEFAULT_HERO_CONFIG),
         activeSlideId: preferred,
         mobileLayout: {
           ...DEFAULT_HERO_MOBILE_LAYOUT,
           ...(resolved.config?.mobileLayout || {}),
         },
+      };
+
+      setSlides(nextSlides);
+      setSelectedSlideId(preferred);
+      setHeroConfig(resolvedConfig);
+      lastSavedSnapshotRef.current = JSON.stringify({
+        slides: nextSlides,
+        heroConfig: resolvedConfig,
       });
+
+      if (resolved.source === 'cache' && adminToken) {
+        void persistToBackend(nextSlides, resolvedConfig).catch(() => {});
+      }
     } catch (err) {
       setErrorMsg(formatFirestoreUiError(err));
     } finally {
       setLoadingData(false);
     }
-  }, []);
+  }, [adminToken, persistToBackend]);
 
   useEffect(() => {
     void loadLibrary();
@@ -436,7 +454,12 @@ export function AdminHeroVideoSettings({
     successMsg: string
   ) {
     setErrorMsg('');
-    const invalidSlide = targetSlides.find((s) => !isValidHeroVideoUrl(s.videoSrc));
+    const normalizedSlides = targetSlides.map((s) => ({
+      ...s,
+      videoSrc: normalizeHeroAssetUrl(s.videoSrc),
+      posterSrc: normalizeHeroAssetUrl(s.posterSrc),
+    }));
+    const invalidSlide = normalizedSlides.find((s) => !isValidHeroVideoUrl(s.videoSrc));
     if (invalidSlide) {
       setErrorMsg(
         `Video URL for "${invalidSlide.label}" must start with https://, /assets/videos/, or /media/hero-videos/.`
@@ -446,11 +469,22 @@ export function AdminHeroVideoSettings({
 
     setSavingFirestore(true);
     try {
-      const saved = await persistToBackend(targetSlides, targetConfig);
-      const nextSlides = Array.isArray(saved.slides) ? saved.slides : targetSlides;
-      const nextConfig = saved.config || targetConfig;
+      const saved = await persistToBackend(normalizedSlides, targetConfig);
+      const nextSlides = Array.isArray(saved.slides) ? saved.slides : normalizedSlides;
+      const nextConfig: HeroPlaybackConfig = {
+        ...(saved.config || targetConfig),
+        mobileLayout: {
+          ...DEFAULT_HERO_MOBILE_LAYOUT,
+          ...(targetConfig.mobileLayout || {}),
+          ...(saved.config?.mobileLayout || {}),
+        },
+      };
       setSlides(nextSlides);
       setHeroConfig(nextConfig);
+      lastSavedSnapshotRef.current = JSON.stringify({
+        slides: nextSlides,
+        heroConfig: nextConfig,
+      });
 
       if (user) {
         try {
@@ -1194,6 +1228,11 @@ export function AdminHeroVideoSettings({
                 <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                   Editing: {selectedSlide.label}
                 </h3>
+                {hasUnsavedChanges && (
+                  <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                    Unsaved changes
+                  </span>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
@@ -1568,6 +1607,27 @@ export function AdminHeroVideoSettings({
                   </select>
                 </div>
               </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                {hasUnsavedChanges
+                  ? 'You have unsaved hero heading or slide edits.'
+                  : 'Hero headings and playback settings are saved.'}
+              </span>
+              <button
+                type="button"
+                onClick={handleSaveSlideAndConfig}
+                disabled={savingFirestore}
+                className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {savingFirestore ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Check className="w-3.5 h-3.5" />
+                )}
+                <span>{user ? 'Save & Sync Firestore' : 'Save Hero Settings'}</span>
+              </button>
             </div>
           </div>
         </div>

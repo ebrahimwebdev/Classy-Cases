@@ -8,6 +8,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { Storefront } from './components/Storefront';
 import { CartProvider } from './context/CartContext';
 import { FirebaseAuthProvider } from './context/FirebaseAuthContext';
+import { testConnection } from './lib/firebase';
 
 const AdminDashboard = lazy(() =>
   import('./components/AdminDashboard').then((mod) => ({ default: mod.AdminDashboard }))
@@ -52,6 +53,7 @@ export default function App() {
   }
 
   useEffect(() => {
+    void testConnection();
     function handleRouteChange() {
       setView(isAdminLocation() ? 'admin' : 'storefront');
     }

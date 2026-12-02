@@ -201,6 +201,21 @@ export function saveStoredCategories(
   }
 }
 
+const FACTORY_DEFAULT_CATEGORY_IDS = new Set(['cat-moto', 'cat-vivo', 'cat-xiaomi']);
+
+export function areCategoriesAtFactoryDefault(cats: Category[] | null | undefined): boolean {
+  if (!Array.isArray(cats) || cats.length !== FACTORY_DEFAULT_CATEGORY_IDS.size) {
+    return false;
+  }
+  return cats.every(
+    (c) =>
+      FACTORY_DEFAULT_CATEGORY_IDS.has(c.id) &&
+      !c.image &&
+      !c.description &&
+      !c.parentId
+  );
+}
+
 export function saveStoredAdminExtras(patch: Partial<AdminExtrasCache>): void {
   if (!isBrowser()) return;
   try {

@@ -14,6 +14,7 @@ import {
   ChevronRight,
   ClipboardList,
   Clock,
+  Cloud,
   CloudUpload,
   Copy,
   CreditCard,
@@ -114,7 +115,17 @@ import {
   saveProductToFirestore,
   syncProductsToFirestore,
 } from '../services/productFirestore';
-import { hasLocalCatalogChanges, loadStoredProducts } from '../services/productStorage';
+import {
+  hasLocalCatalogChanges,
+  loadCatalogMeta,
+  loadStoredProducts,
+} from '../services/productStorage';
+import {
+  areCategoriesAtFactoryDefault,
+  hasLocalCategoriesChanges,
+  loadStoredCategories,
+  saveStoredCategories,
+} from '../services/settingsStorage';
 import {
   areSettingsAtFactoryDefault,
   fetchAdminStoreSettingsFromFirestore,
@@ -221,7 +232,7 @@ export function AdminDashboard({
     persistProducts,
     syncWithServerCatalog,
   } = usePersistedProducts({ activeOnly: false });
-  const [categories, setCategories] = useState<Category[]>([]);
+  const [categories, setCategories] = useState<Category[]>(() => loadStoredCategories() || []);
   const [settings, setSettings] = useState<StoreSettings | null>(() => loadCachedAdminSettings());
   const [subscribers, setSubscribers] = useState<Subscriber[]>([]);
   const [coupons, setCoupons] = useState<Coupon[]>([]);
@@ -404,8 +415,11 @@ export function AdminDashboard({
 
   function formatCloudSyncError(err: unknown): string {
     const raw = err instanceof Error ? err.message : String(err || 'Cloud sync failed.');
+    if (raw.includes('API_KEY_INVALID') || raw.includes('api-key-not-valid')) {
+      return 'Firebase API key in config is invalid or unauthorized for Cloud Sync. Your store edits still save to the store server and browser cache.';
+    }
     if (raw.includes('Missing or insufficient permissions') || raw.includes('permission-denied')) {
-      return 'Firestore rejected the write (permission-denied). Publish the updated firestore.rules in Firebase Console → Firestore → Rules and verify your Google admin email.';
+      return 'Firestore rejected the write (permission-denied). Your store edits are still saved on the store server; verify firestore.rules and your Google admin email for cloud sync.';
     }
     if (raw.startsWith('{')) {
       try {
@@ -451,6 +465,15 @@ export function AdminDashboard({
       if (!data.catalogModified && hasLocalCatalogChanges()) {
         const storedProducts = loadStoredProducts();
         if (storedProducts && storedProducts.length > 0) {
+          const catalogMeta = loadCatalogMeta();
+          const serverById = new Map(serverProducts.map((sp) => [sp.id, sp]));
+          const hydratedStored = catalogMeta.incompleteImages
+            ? storedProducts.map((p) => {
+                if (p.image) return p;
+                const match = serverById.get(p.id);
+                return match?.image ? { ...p, image: match.image } : p;
+              })
+            : storedProducts;
           const syncRes = await fetch('/api/admin/products/sync', {
             method: 'POST',
             credentials: 'same-origin',
@@ -459,11 +482,11 @@ export function AdminDashboard({
               'X-Requested-With': 'XMLHttpRequest',
               Authorization: `Bearer ${token}`,
             },
-            body: JSON.stringify({ products: storedProducts }),
+            body: JSON.stringify({ products: hydratedStored }),
           }).catch(() => null);
           if (syncRes?.ok) {
             const syncData = await syncRes.json().catch(() => ({}));
-            effectiveProducts = syncData.products || storedProducts;
+            effectiveProducts = syncData.products || hydratedStored;
             persistProducts(effectiveProducts, true);
           } else {
             syncWithServerCatalog(serverProducts, false);
@@ -512,7 +535,43 @@ export function AdminDashboard({
       }
 
       const serverCategories: Category[] = Array.isArray(data.categories) ? data.categories : [];
+      const storedCategories = loadStoredCategories();
+      const serverCatsModified =
+        Boolean(data.categoriesModified) || !areCategoriesAtFactoryDefault(serverCategories);
       let mergedCategories = serverCategories;
+
+      if (
+        !serverCatsModified &&
+        hasLocalCategoriesChanges() &&
+        storedCategories &&
+        storedCategories.length > 0 &&
+        !areCategoriesAtFactoryDefault(storedCategories)
+      ) {
+        const catSyncRes = await fetch('/api/admin/categories/sync', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ categories: storedCategories, replace: true }),
+        }).catch(() => null);
+        if (catSyncRes?.ok) {
+          const catSyncData = await catSyncRes.json().catch(() => ({}));
+          mergedCategories = Array.isArray(catSyncData.categories)
+            ? catSyncData.categories
+            : storedCategories;
+        } else {
+          mergedCategories = storedCategories;
+        }
+      }
+      saveStoredCategories(mergedCategories, {
+        markLocalChanges:
+          options?.markLocalChanges ||
+          hasLocalCategoriesChanges() ||
+          !areCategoriesAtFactoryDefault(mergedCategories),
+      });
 
       // Apply server/cached state immediately so Settings & Store tabs never wait on Firebase
       setCategories(mergedCategories);
@@ -669,6 +728,10 @@ export function AdminDashboard({
       }
 
       setCategories(mergedCategories);
+      saveStoredCategories(mergedCategories, {
+        markLocalChanges:
+          hasLocalCategoriesChanges() || !areCategoriesAtFactoryDefault(mergedCategories),
+      });
       if (effectiveSettings) {
         setSettings(effectiveSettings);
         syncStorefrontMetaCacheFromAdmin(effectiveSettings, mergedCategories);
@@ -1047,7 +1110,8 @@ export function AdminDashboard({
       }
       if (data.product) {
         const saved: Product = data.product;
-        const nextProducts = editingProduct
+        const exists = products.some((p) => p.id === saved.id);
+        const nextProducts = exists
           ? products.map((p) => (p.id === saved.id ? saved : p))
           : [saved, ...products];
         persistProducts(nextProducts, true);
@@ -1073,13 +1137,20 @@ export function AdminDashboard({
       },
       body: JSON.stringify(payload),
     });
-    if (res.ok) {
-      const data = await res.json().catch(() => ({}));
-      if (data.product) {
-        persistProducts([data.product, ...products], true);
-      }
-      await fetchOverview(adminToken, { markLocalChanges: true });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      setAdminToken(null);
+      throw new Error('Your admin session expired. Please sign in again.');
     }
+    if (!res.ok) {
+      const msg = data.error || 'Failed to create imported product.';
+      setOverviewError(msg);
+      throw new Error(msg);
+    }
+    if (data.product) {
+      persistProducts([data.product, ...products], true);
+    }
+    await fetchOverview(adminToken, { markLocalChanges: true });
   }
 
   async function handleToggleProductActive(p: Product) {
@@ -1092,18 +1163,27 @@ export function AdminDashboard({
         'X-Requested-With': 'XMLHttpRequest',
         Authorization: `Bearer ${adminToken}`,
       },
-      body: JSON.stringify({ active: p.active === false }),
+      body: JSON.stringify({ ...p, active: p.active === false }),
     });
-    if (res.ok) {
-      const data = await res.json().catch(() => ({}));
-      if (data.product) {
-        persistProducts(
-          products.map((item) => (item.id === p.id ? data.product : item)),
-          true
-        );
-      }
-      fetchOverview(adminToken, { markLocalChanges: true });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      setAdminToken(null);
+      return;
     }
+    if (!res.ok) {
+      setOverviewError(data.error || `Failed to update status for "${p.title}".`);
+      return;
+    }
+    if (data.product) {
+      const exists = products.some((item) => item.id === data.product.id);
+      persistProducts(
+        exists
+          ? products.map((item) => (item.id === p.id ? data.product : item))
+          : [data.product, ...products],
+        true
+      );
+    }
+    fetchOverview(adminToken, { markLocalChanges: true });
   }
 
   async function handleDuplicateProduct(p: Product) {
@@ -1123,13 +1203,19 @@ export function AdminDashboard({
         slug: `${p.slug}-copy-${Math.floor(10 + Math.random() * 90)}`,
       }),
     });
-    if (res.ok) {
-      const data = await res.json().catch(() => ({}));
-      if (data.product) {
-        persistProducts([data.product, ...products], true);
-      }
-      fetchOverview(adminToken, { markLocalChanges: true });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      setAdminToken(null);
+      return;
     }
+    if (!res.ok) {
+      setOverviewError(data.error || `Failed to duplicate "${p.title}".`);
+      return;
+    }
+    if (data.product) {
+      persistProducts([data.product, ...products], true);
+    }
+    fetchOverview(adminToken, { markLocalChanges: true });
   }
 
   async function handleCreateCategoryByName(input: string | CategoryFormPayload) {
@@ -1143,30 +1229,50 @@ export function AdminDashboard({
     }
     const res = await fetch('/api/admin/categories', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
         Authorization: `Bearer ${adminToken}`,
       },
       body: JSON.stringify(payload),
     });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      setAdminToken(null);
+      throw new Error('Your admin session expired. Please sign in again.');
+    }
     if (!res.ok) {
       throw new Error(data.error || 'Failed to create category.');
     }
     const createdCategory: Category | undefined = data.category;
-    if (createdCategory && auth.currentUser) {
+    if (createdCategory) {
       const nextList = [...categories, createdCategory];
-      await saveCategoryToFirestore(createdCategory, categories.length, nextList).catch((err) => {
-        console.warn('Firestore category create sync skipped:', err);
-      });
+      setCategories(nextList);
+      saveStoredCategories(nextList, { markLocalChanges: true });
+      if (settings) {
+        syncStorefrontMetaCacheFromAdmin(settings, nextList);
+      }
+      if (auth.currentUser) {
+        await saveCategoryToFirestore(createdCategory, categories.length, nextList).catch((err) => {
+          console.warn('Firestore category create sync skipped:', err);
+        });
+      }
     }
-    await fetchOverview(adminToken);
+    await fetchOverview(adminToken, { markLocalChanges: true });
   }
 
   async function handleUpdateCategory(id: string, patch: Partial<CategoryFormPayload>) {
     if (!adminToken) {
       throw new Error('Admin session expired. Please sign in again.');
     }
+    const currentCategory = categories.find((c) => c.id === id);
+    const fullPatch = currentCategory
+      ? {
+          ...currentCategory,
+          ...patch,
+        }
+      : patch;
     const res = await fetch(`/api/admin/categories/${id}`, {
       method: 'PUT',
       credentials: 'same-origin',
@@ -1175,21 +1281,35 @@ export function AdminDashboard({
         'X-Requested-With': 'XMLHttpRequest',
         Authorization: `Bearer ${adminToken}`,
       },
-      body: JSON.stringify(patch),
+      body: JSON.stringify(fullPatch),
     });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      setAdminToken(null);
+      throw new Error('Your admin session expired. Please sign in again.');
+    }
     if (!res.ok) {
       throw new Error(data.error || 'Failed to update category.');
     }
     const updatedCategory: Category | undefined = data.category;
-    if (updatedCategory && auth.currentUser) {
+    if (updatedCategory) {
       const idx = Math.max(0, categories.findIndex((c) => c.id === id));
-      const nextList = categories.map((c) => (c.id === id ? updatedCategory : c));
-      await saveCategoryToFirestore(updatedCategory, idx, nextList).catch((err) => {
-        console.warn('Firestore category update sync skipped:', err);
-      });
+      const exists = categories.some((c) => c.id === updatedCategory.id);
+      const nextList = exists
+        ? categories.map((c) => (c.id === updatedCategory.id ? updatedCategory : c))
+        : [...categories, updatedCategory];
+      setCategories(nextList);
+      saveStoredCategories(nextList, { markLocalChanges: true });
+      if (settings) {
+        syncStorefrontMetaCacheFromAdmin(settings, nextList);
+      }
+      if (auth.currentUser) {
+        await saveCategoryToFirestore(updatedCategory, idx, nextList).catch((err) => {
+          console.warn('Firestore category update sync skipped:', err);
+        });
+      }
     }
-    await fetchOverview(adminToken);
+    await fetchOverview(adminToken, { markLocalChanges: true });
   }
 
   async function handleDeleteProduct(id: string) {
@@ -1223,8 +1343,10 @@ export function AdminDashboard({
     if (!adminToken) return;
     const res = await fetch(`/api/admin/orders/${orderId}`, {
       method: 'PATCH',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
         Authorization: `Bearer ${adminToken}`,
       },
       body: JSON.stringify({ fulfillmentStatus }),
@@ -1261,18 +1383,24 @@ export function AdminDashboard({
         'X-Requested-With': 'XMLHttpRequest',
         Authorization: `Bearer ${adminToken}`,
       },
-      body: JSON.stringify({ stock: Math.max(0, p.stock + delta) }),
+      body: JSON.stringify({ ...p, stock: Math.max(0, p.stock + delta) }),
     });
-    if (res.ok) {
-      const data = await res.json().catch(() => ({}));
-      if (data.product) {
-        persistProducts(
-          products.map((item) => (item.id === p.id ? data.product : item)),
-          true
-        );
-      }
-      fetchOverview(adminToken, { markLocalChanges: true });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      setAdminToken(null);
+      return;
     }
+    if (!res.ok) {
+      setOverviewError(data.error || `Failed to update stock for "${p.title}".`);
+      return;
+    }
+    if (data.product) {
+      persistProducts(
+        products.map((item) => (item.id === p.id ? data.product : item)),
+        true
+      );
+    }
+    fetchOverview(adminToken, { markLocalChanges: true });
   }
 
   async function handleDeleteCategory(id: string) {
@@ -1284,18 +1412,34 @@ export function AdminDashboard({
       .map((c) => ({ ...c, parentId: '' }));
     const res = await fetch(`/api/admin/categories/${id}`, {
       method: 'DELETE',
-      headers: { Authorization: `Bearer ${adminToken}` },
+      credentials: 'same-origin',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        Authorization: `Bearer ${adminToken}`,
+      },
     });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      setAdminToken(null);
+      throw new Error('Your admin session expired. Please sign in again.');
+    }
     if (!res.ok) {
       throw new Error(data.error || 'Failed to delete category.');
+    }
+    const nextList = categories
+      .filter((c) => c.id !== id)
+      .map((c) => (c.parentId === id ? { ...c, parentId: '' } : c));
+    setCategories(nextList);
+    saveStoredCategories(nextList, { markLocalChanges: true });
+    if (settings) {
+      syncStorefrontMetaCacheFromAdmin(settings, nextList);
     }
     if (auth.currentUser) {
       await deleteCategoryFromFirestore(id, reparentedChildren).catch((err) => {
         console.warn('Firestore category delete sync skipped:', err);
       });
     }
-    await fetchOverview(adminToken);
+    await fetchOverview(adminToken, { markLocalChanges: true });
   }
 
   async function handleSyncCategoriesToFirestore() {
@@ -1333,12 +1477,16 @@ export function AdminDashboard({
         ? data.categories
         : nextCategories;
       setCategories(persistedCategories);
+      saveStoredCategories(persistedCategories, { markLocalChanges: true });
+      if (settings) {
+        syncStorefrontMetaCacheFromAdmin(settings, persistedCategories);
+      }
       if (auth.currentUser) {
         await syncCategoriesToFirestore(persistedCategories).catch((err) => {
           console.warn('Firestore category reorder sync skipped:', err);
         });
       }
-      await fetchOverview(adminToken);
+      await fetchOverview(adminToken, { markLocalChanges: true });
     } catch (err) {
       setCategories(previous);
       throw err;
@@ -1429,8 +1577,10 @@ export function AdminDashboard({
     setPosMsg('');
     const res = await fetch('/api/admin/pos-order', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
         Authorization: `Bearer ${adminToken}`,
       },
       body: JSON.stringify({
@@ -1455,8 +1605,10 @@ export function AdminDashboard({
     if (!adminToken || !newCouponCode.trim()) return;
     const res = await fetch('/api/admin/coupons', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
         Authorization: `Bearer ${adminToken}`,
       },
       body: JSON.stringify({ code: newCouponCode.trim(), discountPercent: Number(newCouponPct) }),
@@ -1477,8 +1629,10 @@ export function AdminDashboard({
     if (!adminToken) return;
     const res = await fetch('/api/admin/expenses', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
         Authorization: `Bearer ${adminToken}`,
       },
       body: JSON.stringify(payload),
@@ -1490,7 +1644,11 @@ export function AdminDashboard({
     if (!adminToken) return;
     const res = await fetch(`/api/admin/expenses/${id}`, {
       method: 'DELETE',
-      headers: { Authorization: `Bearer ${adminToken}` },
+      credentials: 'same-origin',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        Authorization: `Bearer ${adminToken}`,
+      },
     });
     if (res.ok) await fetchOverview(adminToken);
   }
@@ -1499,8 +1657,10 @@ export function AdminDashboard({
     if (!adminToken) return;
     const res = await fetch(`/api/admin/reviews/${review.id}`, {
       method: 'PATCH',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
         Authorization: `Bearer ${adminToken}`,
       },
       body: JSON.stringify({ verifiedPurchase: !review.verifiedPurchase }),
@@ -1512,7 +1672,11 @@ export function AdminDashboard({
     if (!adminToken) return;
     const res = await fetch(`/api/admin/reviews/${id}`, {
       method: 'DELETE',
-      headers: { Authorization: `Bearer ${adminToken}` },
+      credentials: 'same-origin',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        Authorization: `Bearer ${adminToken}`,
+      },
     });
     if (res.ok) await fetchOverview(adminToken);
   }
@@ -1677,6 +1841,24 @@ export function AdminDashboard({
               </button>
             </form>
           )}
+
+          <div className="relative flex items-center py-1">
+            <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
+            <span className="mx-3 text-[11px] font-medium uppercase tracking-wider text-slate-400 dark:text-slate-500">
+              or
+            </span>
+            <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
+          </div>
+
+          <button
+            type="button"
+            onClick={handleGoogleAdminSignIn}
+            disabled={authSubmitting}
+            className="w-full py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-700/70 transition-colors inline-flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+          >
+            <Cloud className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+            <span>Sign in with Google (Cloud Save)</span>
+          </button>
 
           <div className="pt-3 border-t border-slate-100 dark:border-slate-800 text-center">
             <button
@@ -2474,6 +2656,21 @@ export function AdminDashboard({
               <span className="text-[10px] text-slate-400 dark:text-slate-500 font-mono shrink-0">⌘K</span>
             </div>
 
+            {!firebaseUser && (
+              <button
+                type="button"
+                onClick={handleManualCloudSync}
+                disabled={cloudSyncStatus === 'syncing'}
+                title="Connect your Google Admin account to save products, photos, categories, and settings to Firebase Cloud"
+                className="h-8 px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer shrink-0"
+              >
+                <Cloud className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">
+                  {cloudSyncStatus === 'syncing' ? 'Connecting...' : 'Enable Cloud Save'}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onBackToStore}
@@ -2574,6 +2771,22 @@ export function AdminDashboard({
         {/* Viewport Content */}
         <main className="flex-1 p-4 sm:p-6 overflow-y-auto">
           <div className="max-w-7xl mx-auto space-y-5">
+            {(overviewError || cloudSyncError) && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 flex items-center justify-between gap-3 text-xs text-rose-700 dark:text-rose-300">
+                <span className="font-medium">{overviewError || cloudSyncError}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOverviewError('');
+                    setCloudSyncError('');
+                  }}
+                  className="p-1 rounded hover:bg-rose-100 dark:hover:bg-rose-500/25 shrink-0"
+                  aria-label="Dismiss error"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
             {/* DASHBOARD VIEW (Screenshot 2) */}
             {activeSection === 'Dashboard' && (
               <>

@@ -44,6 +44,10 @@ import {
   getCategoryAndDescendantNames,
   getTopLevelCategories,
 } from '../utils/categoryTree';
+import {
+  compressDataUrlToLimit,
+  normalizeImageUrlForFirestore,
+} from '../utils/imageCompress';
 import type { ProductEditorPayload } from './AdminProductEditor';
 
 export type InventoryCatalogSection =
@@ -351,41 +355,20 @@ export function AdminInventoryCatalogViews({
 
   async function compressCategoryImageFile(file: File): Promise<string> {
     const rawDataUrl = await readFileAsDataUrl(file);
-    const smallDirectTypes = new Set([
-      'image/png',
-      'image/jpeg',
-      'image/jpg',
-      'image/webp',
-      'image/gif',
-      'image/x-icon',
-      'image/vnd.microsoft.icon',
-    ]);
-    if (file.size <= 350 * 1024 && smallDirectTypes.has(file.type.toLowerCase())) {
+    const lowerName = file.name.toLowerCase();
+    const isIco = lowerName.endsWith('.ico') || file.type.includes('icon');
+    if (isIco) {
       return rawDataUrl;
     }
-
-    return await new Promise<string>((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => {
-        const maxDim = 512;
-        const scale = Math.min(1, maxDim / Math.max(img.width || maxDim, img.height || maxDim));
-        const width = Math.max(1, Math.round((img.width || maxDim) * scale));
-        const height = Math.max(1, Math.round((img.height || maxDim) * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(rawDataUrl);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, width, height);
-        const compressed = canvas.toDataURL('image/png');
-        resolve(compressed.length < rawDataUrl.length || file.type === 'image/avif' ? compressed : rawDataUrl);
-      };
-      img.onerror = () => reject(new Error('Unsupported or corrupted image file. Please choose a PNG, JPG, or WEBP file.'));
-      img.src = rawDataUrl;
+    const compressed = await compressDataUrlToLimit(rawDataUrl, {
+      maxChars: 95000,
+      maxDimension: 512,
+      preferPng: false,
     });
+    if (!compressed) {
+      throw new Error('Unsupported or corrupted image file. Please choose a PNG, JPG, or WEBP file.');
+    }
+    return compressed;
   }
 
   async function handleCategoryImageUpload(file: File) {
@@ -447,7 +430,7 @@ export function AdminInventoryCatalogViews({
       googleCategory: catGoogleCategory.trim(),
       seoTitle: catSeoTitle.trim(),
       seoDescription: catSeoDescription.trim(),
-      image: catImage,
+      image: normalizeImageUrlForFirestore(catImage) || catImage.trim(),
       active: catActive,
       featured: catFeatured,
       shippingClass: catShippingClass,

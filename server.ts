@@ -125,6 +125,7 @@ interface StoreDatabase extends StoreSnapshot {
   adminOwnerUid?: string | null;
   sessionSecret?: string;
   catalogModified?: boolean;
+  categoriesModified?: boolean;
 }
 
 const PRIMARY_DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -1008,6 +1009,28 @@ function saveDatabase(): void {
   }
 }
 
+async function trySqlWrite(label: string, fn: () => Promise<void>): Promise<void> {
+  if (!isSqlConfigured()) return;
+  try {
+    await fn();
+  } catch (err) {
+    console.warn(`[SQL] ${label} failed; falling back to local disk:`, err);
+    markSqlUnavailable();
+  }
+}
+
+function areCategoriesAtFactoryDefault(cats: Category[]): boolean {
+  if (!Array.isArray(cats) || cats.length !== 3) return false;
+  const expectedIds = new Set(['cat-moto', 'cat-vivo', 'cat-xiaomi']);
+  return cats.every(
+    (c) =>
+      expectedIds.has(c.id) &&
+      (!c.image || !c.image.trim()) &&
+      (!c.description || !c.description.trim()) &&
+      !c.parentId
+  );
+}
+
 function hashPassword(password: string, salt?: string): { salt: string; passwordHash: string } {
   const actualSalt = salt || crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(password, actualSalt, 64).toString('hex');
@@ -1755,6 +1778,7 @@ async function startServer() {
     return (
       trimmed.startsWith('/src/assets/') ||
       trimmed.startsWith('/assets/') ||
+      trimmed.startsWith('/media/') ||
       /^https?:\/\//i.test(trimmed) ||
       /^data:image\/(png|jpeg|jpg|pjpeg|webp|gif|avif|bmp|x-icon|vnd\.microsoft\.icon)(?:;charset=[^;]+)?;base64,[A-Za-z0-9+/=\s]+$/i.test(
         trimmed
@@ -1903,6 +1927,7 @@ async function startServer() {
       categories: db.categories.filter((c) => c.active !== false),
       products: db.products.filter((p) => p.active !== false),
       catalogModified: Boolean(db.catalogModified),
+      categoriesModified: Boolean(db.categoriesModified) || !areCategoriesAtFactoryDefault(db.categories),
       heroVideos: buildPublicHeroVideosPayload(),
       reviews: buildPublicReviewsPayload(),
     };
@@ -1916,6 +1941,7 @@ async function startServer() {
       categories: db.categories.filter((c) => c.active !== false),
       products: db.products.filter((p) => p.active !== false),
       catalogModified: Boolean(db.catalogModified),
+      categoriesModified: Boolean(db.categoriesModified) || !areCategoriesAtFactoryDefault(db.categories),
     });
   });
 
@@ -3010,6 +3036,7 @@ async function startServer() {
       expenses: db.expenses || [],
       reviews: db.reviews || [],
       catalogModified: Boolean(db.catalogModified),
+      categoriesModified: Boolean(db.categoriesModified) || !areCategoriesAtFactoryDefault(db.categories),
     });
   });
 
@@ -3050,9 +3077,7 @@ async function startServer() {
       });
 
     try {
-      if (isSqlConfigured()) {
-        await replaceProductsInSql(sanitized);
-      }
+      await trySqlWrite('replaceProductsInSql', () => replaceProductsInSql(sanitized));
       db.products = sanitized;
       db.catalogModified = true;
       saveDatabase();
@@ -3192,10 +3217,10 @@ async function startServer() {
       updatedAtMs: Date.now(),
     };
     try {
-      if (isSqlConfigured()) {
+      await trySqlWrite('createProduct', async () => {
         await upsertProductToSql(product, 0);
         await saveStoreConfigToSql({ catalogModified: true });
-      }
+      });
       db.products.unshift(product);
       db.catalogModified = true;
       saveDatabase();
@@ -3206,12 +3231,65 @@ async function startServer() {
   });
 
   app.put('/api/admin/products/:id', requireAdmin, async (req, res) => {
-    const product = db.products.find((p) => p.id === req.params.id);
-    if (!product) {
-      res.status(404).json({ error: 'Product not found' });
-      return;
-    }
     const body = req.body || {};
+    let product = db.products.find((p) => p.id === req.params.id);
+    let isUpsertNew = false;
+    if (!product) {
+      if (typeof body.title === 'string' && body.title.trim().length >= 2) {
+        const numericPrice = Number(body.price);
+        const safePrice = Number.isFinite(numericPrice) && numericPrice >= 0 ? numericPrice : 0;
+        const safeOriginal = Number(body.originalPrice) || safePrice;
+        product = {
+          id: req.params.id,
+          title: body.title.trim(),
+          slug:
+            typeof body.slug === 'string' && body.slug.trim()
+              ? body.slug.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-')
+              : body.title.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''),
+          category: typeof body.category === 'string' && body.category.trim() ? body.category.trim() : 'Motorola',
+          brand: typeof body.brand === 'string' ? body.brand.trim() : '',
+          alsoShowIn: Array.isArray(body.alsoShowIn) ? body.alsoShowIn.map(String).filter(Boolean) : [],
+          brandModels:
+            Array.isArray(body.brandModels) && body.brandModels.length > 0
+              ? body.brandModels.map(String)
+              : ['Standard Fit'],
+          variantOptions: [],
+          variants: [],
+          price: safePrice,
+          originalPrice: safeOriginal,
+          costPrice: Math.max(0, Number(body.costPrice) || 0),
+          discountPercent:
+            safeOriginal > safePrice ? Math.round(((safeOriginal - safePrice) / safeOriginal) * 100) : 0,
+          stock: Math.max(0, Math.floor(Number(body.stock) || 0)),
+          lowStockThreshold: Math.max(0, Math.floor(Number(body.lowStockThreshold ?? 5) || 5)),
+          trackStock: typeof body.trackStock === 'boolean' ? body.trackStock : true,
+          preOrderMode:
+            body.preOrderMode === 'allow' || body.preOrderMode === 'disallow'
+              ? body.preOrderMode
+              : 'store_default',
+          sku: typeof body.sku === 'string' && body.sku.trim() ? body.sku.trim() : `CC-${Date.now().toString().slice(-4)}`,
+          image: '/src/assets/images/case_magsafe_frosted_gold_1795455910914.jpg',
+          galleryImages: [],
+          shortDescription: '',
+          description: '',
+          requiresShipping: typeof body.requiresShipping === 'boolean' ? body.requiresShipping : true,
+          weightKg: Number.isFinite(Number(body.weightKg)) ? Math.max(0, Number(body.weightKg)) : 0.5,
+          shippingClass: typeof body.shippingClass === 'string' ? body.shippingClass.trim() : 'No class',
+          specifications: [],
+          customerPrompt: '',
+          seoTitle: '',
+          seoDescription: '',
+          active: typeof body.active === 'boolean' ? body.active : true,
+          featured: Boolean(body.featured),
+          createdAt: new Date().toISOString(),
+          updatedAtMs: Date.now(),
+        };
+        isUpsertNew = true;
+      } else {
+        res.status(404).json({ error: 'Product not found' });
+        return;
+      }
+    }
     const {
       title,
       slug,
@@ -3327,9 +3405,12 @@ async function startServer() {
     product.updatedAtMs = Date.now();
 
     try {
-      if (isSqlConfigured()) {
-        await upsertProductToSql(product);
+      await trySqlWrite('updateProduct', async () => {
+        await upsertProductToSql(product, isUpsertNew ? 0 : undefined);
         await saveStoreConfigToSql({ catalogModified: true });
+      });
+      if (isUpsertNew) {
+        db.products.unshift(product);
       }
       db.catalogModified = true;
       saveDatabase();
@@ -3346,10 +3427,10 @@ async function startServer() {
       return;
     }
     try {
-      if (isSqlConfigured()) {
+      await trySqlWrite('deleteProduct', async () => {
         await deleteProductFromSql(req.params.id);
         await saveStoreConfigToSql({ catalogModified: true });
-      }
+      });
       db.products.splice(idx, 1);
       db.catalogModified = true;
       saveDatabase();
@@ -3405,10 +3486,9 @@ async function startServer() {
       shippingClass: typeof body.shippingClass === 'string' ? body.shippingClass.trim() : 'No class',
     };
     try {
-      if (isSqlConfigured()) {
-        await upsertCategoryToSql(category, db.categories.length);
-      }
+      await trySqlWrite('createCategory', () => upsertCategoryToSql(category, db.categories.length));
       db.categories.push(category);
+      db.categoriesModified = true;
       saveDatabase();
       res.status(201).json({ category });
     } catch (err) {
@@ -3446,9 +3526,8 @@ async function startServer() {
 
     try {
       db.categories = nextList;
-      if (isSqlConfigured()) {
-        await reorderCategoriesInSql(nextList.map((c) => c.id));
-      }
+      db.categoriesModified = true;
+      await trySqlWrite('reorderCategories', () => reorderCategoriesInSql(nextList.map((c) => c.id)));
       saveDatabase();
       res.json({ categories: db.categories });
     } catch (err) {
@@ -3457,12 +3536,36 @@ async function startServer() {
   });
 
   app.put('/api/admin/categories/:id', requireAdmin, async (req, res) => {
-    const category = db.categories.find((c) => c.id === req.params.id);
-    if (!category) {
-      res.status(404).json({ error: 'Category not found' });
-      return;
-    }
     const body = req.body || {};
+    let category = db.categories.find((c) => c.id === req.params.id);
+    let isUpsertNew = false;
+    if (!category) {
+      const incomingName = typeof body.name === 'string' ? body.name.trim() : '';
+      if (!incomingName) {
+        res.status(404).json({ error: 'Category not found' });
+        return;
+      }
+      const slugBase = (typeof body.slug === 'string' && body.slug.trim() ? body.slug.trim() : incomingName)
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      category = {
+        id: req.params.id,
+        name: incomingName,
+        slug: slugBase || `category-${crypto.randomUUID().slice(0, 6)}`,
+        brandKey: 'custom',
+        featured: body.featured !== false,
+        active: body.active !== false,
+        parentId: '',
+        description: '',
+        googleCategory: '',
+        seoTitle: '',
+        seoDescription: '',
+        image: '',
+        shippingClass: 'No class',
+      };
+      isUpsertNew = true;
+    }
     if (typeof body.name === 'string') {
       const trimmed = body.name.trim();
       if (trimmed.length < 1) {
@@ -3508,9 +3611,13 @@ async function startServer() {
       category.image = rawImage;
     }
     try {
-      if (isSqlConfigured()) {
-        await upsertCategoryToSql(category);
+      if (isUpsertNew) {
+        db.categories.push(category);
       }
+      await trySqlWrite('updateCategory', () =>
+        upsertCategoryToSql(category, isUpsertNew ? db.categories.length - 1 : undefined)
+      );
+      db.categoriesModified = true;
       saveDatabase();
       res.json({ category });
     } catch (err) {
@@ -3526,18 +3633,15 @@ async function startServer() {
     }
     const deletedId = db.categories[idx].id;
     try {
-      if (isSqlConfigured()) {
-        await deleteCategoryFromSql(deletedId);
-      }
+      await trySqlWrite('deleteCategory', () => deleteCategoryFromSql(deletedId));
       db.categories.splice(idx, 1);
       for (const child of db.categories) {
         if (child.parentId === deletedId) {
           child.parentId = '';
-          if (isSqlConfigured()) {
-            await upsertCategoryToSql(child);
-          }
+          await trySqlWrite('reparentCategoryChild', () => upsertCategoryToSql(child));
         }
       }
+      db.categoriesModified = true;
       saveDatabase();
       res.json({ ok: true });
     } catch (err) {
@@ -3547,12 +3651,14 @@ async function startServer() {
 
   app.post('/api/admin/categories/sync', requireAdmin, async (req, res) => {
     const incoming = req.body?.categories;
+    const replace = Boolean(req.body?.replace);
     if (!Array.isArray(incoming)) {
       res.status(400).json({ error: 'Invalid categories payload' });
       return;
     }
 
     const existingById = new Map(db.categories.map((c) => [c.id, c]));
+    const normalizedList: Category[] = [];
     let changed = false;
 
     for (let i = 0; i < incoming.length; i += 1) {
@@ -3591,22 +3697,40 @@ async function startServer() {
         shippingClass: typeof raw.shippingClass === 'string' ? raw.shippingClass.trim() : 'No class',
         isDefault: Boolean(raw.isDefault),
       };
+      normalizedList.push(normalized);
 
-      const prev = existingById.get(id);
-      if (!prev) {
-        db.categories.push(normalized);
-        existingById.set(id, normalized);
-        if (isSqlConfigured()) {
-          await upsertCategoryToSql(normalized, db.categories.length);
+      if (!replace) {
+        const prev = existingById.get(id);
+        if (!prev) {
+          db.categories.push(normalized);
+          existingById.set(id, normalized);
+          await trySqlWrite('syncNewCategory', () => upsertCategoryToSql(normalized, db.categories.length));
+          changed = true;
+        } else if ((!prev.image && normalized.image) || (!prev.description && normalized.description)) {
+          Object.assign(prev, normalized);
+          await trySqlWrite('syncUpdateCategory', () => upsertCategoryToSql(prev));
+          changed = true;
         }
-        changed = true;
       }
     }
 
+    if (replace && normalizedList.length > 0) {
+      db.categories = normalizedList;
+      for (let idx = 0; idx < normalizedList.length; idx += 1) {
+        const cat = normalizedList[idx];
+        await trySqlWrite('syncReplaceCategory', () => upsertCategoryToSql(cat, idx));
+      }
+      changed = true;
+    }
+
     if (changed) {
+      db.categoriesModified = true;
       saveDatabase();
     }
-    res.json({ categories: db.categories });
+    res.json({
+      categories: db.categories,
+      categoriesModified: Boolean(db.categoriesModified) || !areCategoriesAtFactoryDefault(db.categories),
+    });
   });
 
   app.patch('/api/admin/orders/:id', requireAdmin, async (req, res) => {
@@ -3662,9 +3786,7 @@ async function startServer() {
             const product = db.products.find((p) => p.id === item.productId);
             if (product && product.trackStock !== false) {
               product.stock = Math.max(0, product.stock + item.quantity);
-              if (isSqlConfigured()) {
-                await upsertProductToSql(product);
-              }
+              await trySqlWrite('restoreOrderStock', () => upsertProductToSql(product));
             }
           }
         }
@@ -3725,9 +3847,7 @@ async function startServer() {
 
     order.updatedAt = now;
     try {
-      if (isSqlConfigured()) {
-        await updateOrderInSql(order);
-      }
+      await trySqlWrite('updateOrder', () => updateOrderInSql(order));
       saveDatabase();
       res.json({ order });
     } catch (err) {
@@ -3878,9 +3998,7 @@ async function startServer() {
     order.updatedAt = now;
 
     try {
-      if (isSqlConfigured()) {
-        await updateOrderInSql(order);
-      }
+      await trySqlWrite('courierBookOrder', () => updateOrderInSql(order));
       saveDatabase();
       res.json({ order });
     } catch (err) {
@@ -4266,9 +4384,7 @@ async function startServer() {
 
       try {
         writeHeroMediaMirrors(filename, rawBuffer);
-        if (isSqlConfigured()) {
-          await saveHeroMediaToSql(filename, mimeType, rawBuffer);
-        }
+        await trySqlWrite('saveHeroMedia', () => saveHeroMediaToSql(filename, mimeType, rawBuffer));
         res.status(201).json({
           url: `/media/hero-videos/${filename}`,
           filename,
@@ -4315,9 +4431,7 @@ async function startServer() {
       const mimeType = inferHeroMediaMime(filename, contentType || 'image/jpeg');
       try {
         writeHeroMediaMirrors(filename, rawBuffer);
-        if (isSqlConfigured()) {
-          await saveHeroMediaToSql(filename, mimeType, rawBuffer);
-        }
+        await trySqlWrite('saveHeroPoster', () => saveHeroMediaToSql(filename, mimeType, rawBuffer));
         res.status(201).json({
           url: `/media/hero-videos/${filename}`,
           filename,
@@ -4337,6 +4451,15 @@ async function startServer() {
       res.status(400).json({ error: 'At least one hero video slide is required.' });
       return;
     }
+
+    const normalizeLocalAssetUrl = (raw: string): string => {
+      const trimmed = raw.trim().slice(0, 1000);
+      const match = trimmed.match(/^https?:\/\/[^/]+(\/(?:media|assets|src\/assets)\/.*)$/i);
+      if (match && match[1]) {
+        return match[1];
+      }
+      return trimmed;
+    };
 
     const isSafeVideo = (url: string) =>
       url.startsWith('https://') ||
@@ -4361,7 +4484,7 @@ async function startServer() {
       if (seenIds.has(cleanId)) continue;
       seenIds.add(cleanId);
 
-      const videoSrc = typeof item.videoSrc === 'string' ? item.videoSrc.trim().slice(0, 1000) : '';
+      const videoSrc = typeof item.videoSrc === 'string' ? normalizeLocalAssetUrl(item.videoSrc) : '';
       if (!videoSrc || !isSafeVideo(videoSrc)) {
         res.status(400).json({
           error: `Invalid video URL for slide "${typeof item.label === 'string' ? item.label : cleanId}".`,
@@ -4369,7 +4492,7 @@ async function startServer() {
         return;
       }
 
-      const posterSrc = typeof item.posterSrc === 'string' ? item.posterSrc.trim().slice(0, 1000) : '';
+      const posterSrc = typeof item.posterSrc === 'string' ? normalizeLocalAssetUrl(item.posterSrc) : '';
       if (!isSafePoster(posterSrc)) {
         res.status(400).json({
           error: `Invalid poster URL for slide "${typeof item.label === 'string' ? item.label : cleanId}".`,
@@ -4445,12 +4568,9 @@ async function startServer() {
       config: sanitizedConfig,
       hiddenBuiltInVideos: db.settings.heroVideos?.hiddenBuiltInVideos || [],
     };
-    db.settings.updatedAtMs = Math.max(Date.now(), db.settings.updatedAtMs || 0);
 
     try {
-      if (isSqlConfigured()) {
-        await saveStoreConfigToSql({ settings: db.settings });
-      }
+      await trySqlWrite('saveHeroConfig', () => saveStoreConfigToSql({ settings: db.settings }));
       saveDatabase();
       res.json(db.settings.heroVideos);
     } catch (err) {
@@ -4497,9 +4617,7 @@ async function startServer() {
       }
 
       try {
-        if (isSqlConfigured()) {
-          await saveStoreConfigToSql({ settings: db.settings });
-        }
+        await trySqlWrite('saveHiddenBuiltInHero', () => saveStoreConfigToSql({ settings: db.settings }));
         saveDatabase();
         res.json({ ok: true, deletedUrl: normalizedUrl });
       } catch (err) {
@@ -4519,9 +4637,7 @@ async function startServer() {
           fs.unlinkSync(targetPath);
         }
       }
-      if (isSqlConfigured()) {
-        await deleteHeroMediaFromSql(fileName);
-      }
+      await trySqlWrite('deleteHeroMedia', () => deleteHeroMediaFromSql(fileName));
       res.json({ ok: true, deletedUrl: `/media/hero-videos/${fileName}` });
     } catch (err) {
       res.status(500).json({
@@ -4548,9 +4664,7 @@ async function startServer() {
       active: true,
     };
     try {
-      if (isSqlConfigured()) {
-        await insertCouponToSql(coupon);
-      }
+      await trySqlWrite('insertCoupon', () => insertCouponToSql(coupon));
       db.coupons.unshift(coupon);
       saveDatabase();
       res.status(201).json({ coupon });
@@ -4581,9 +4695,7 @@ async function startServer() {
       createdAt: new Date().toISOString(),
     };
     try {
-      if (isSqlConfigured()) {
-        await insertExpenseToSql(expense);
-      }
+      await trySqlWrite('insertExpense', () => insertExpenseToSql(expense));
       db.expenses.unshift(expense);
       saveDatabase();
       res.status(201).json({ expense });
@@ -4599,9 +4711,7 @@ async function startServer() {
       return;
     }
     try {
-      if (isSqlConfigured()) {
-        await deleteExpenseFromSql(req.params.id);
-      }
+      await trySqlWrite('deleteExpense', () => deleteExpenseFromSql(req.params.id));
       db.expenses.splice(idx, 1);
       saveDatabase();
       res.json({ ok: true });
@@ -4622,9 +4732,7 @@ async function startServer() {
         : !review.verifiedPurchase;
 
     try {
-      if (isSqlConfigured()) {
-        await updateReviewVerifiedInSql(review.id, verifiedPurchase);
-      }
+      await trySqlWrite('updateReviewVerified', () => updateReviewVerifiedInSql(review.id, verifiedPurchase));
       review.verifiedPurchase = verifiedPurchase;
       saveDatabase();
       res.json({ review });
@@ -4641,9 +4749,7 @@ async function startServer() {
       return;
     }
     try {
-      if (isSqlConfigured()) {
-        await deleteReviewFromSql(req.params.id);
-      }
+      await trySqlWrite('deleteReview', () => deleteReviewFromSql(req.params.id));
       list.splice(idx, 1);
       db.reviews = list;
       saveDatabase();

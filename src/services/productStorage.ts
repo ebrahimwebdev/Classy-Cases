@@ -243,8 +243,7 @@ export function saveStoredCatalog(
         };
         window.localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify(lightweightProducts));
         window.localStorage.setItem(CATALOG_META_STORAGE_KEY, JSON.stringify(lightweightMeta));
-        emitCatalogUpdated();
-        return true;
+        return false;
       } catch {
         // Last resort: clear stale product cache so deleted products never flash back on reload
         try {

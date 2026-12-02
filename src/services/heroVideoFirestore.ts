@@ -152,19 +152,33 @@ export function areUntouchedDefaultSlides(slides: HeroVideoSlide[]): boolean {
   );
 }
 
+export function normalizeHeroAssetUrl(raw: string): string {
+  const trimmed = (raw || '').trim().slice(0, 1000);
+  if (!trimmed) return '';
+  const sameOriginAsset = trimmed.match(/^https?:\/\/[^/]+(\/(?:media|assets|src\/assets)\/.*)$/i);
+  if (sameOriginAsset && sameOriginAsset[1]) {
+    return sameOriginAsset[1];
+  }
+  return trimmed;
+}
+
 export function resolveLatestHeroState(params: {
   serverSlides: HeroVideoSlide[];
   serverConfig: HeroPlaybackConfig | null;
   remoteSlides: HeroVideoSlide[];
   remoteConfig: HeroPlaybackConfig | null;
+  cached?: CachedHeroState | null;
 }): {
   slides: HeroVideoSlide[];
   config: HeroPlaybackConfig | null;
-  source: 'server' | 'firestore' | 'default';
+  source: 'server' | 'firestore' | 'cache' | 'default';
 } {
-  const { serverSlides, serverConfig, remoteSlides, remoteConfig } = params;
+  const { serverSlides, serverConfig, remoteSlides, remoteConfig, cached } = params;
   const hasServer = serverSlides.length > 0;
   const hasRemote = remoteSlides.length > 0;
+  const cachedSlides = Array.isArray(cached?.slides) ? cached.slides : [];
+  const cachedConfig = cached?.config || null;
+  const hasCached = cachedSlides.length > 0;
 
   const mergedMobileLayout: HeroMobileLayoutConfig = {
     ...DEFAULT_HERO_MOBILE_LAYOUT,
@@ -258,6 +272,14 @@ export function resolveLatestHeroState(params: {
       slides: serverSlides,
       config: withMergedLayout(serverConfig),
       source: 'server',
+    };
+  }
+
+  if (hasCached) {
+    return {
+      slides: cachedSlides,
+      config: withMergedLayout(cachedConfig || serverConfig || remoteConfig || DEFAULT_HERO_CONFIG),
+      source: 'cache',
     };
   }
 
@@ -379,12 +401,17 @@ export async function fetchPublicHeroConfig(): Promise<HeroPlaybackConfig | null
         : typeof rawTs?.seconds === 'number'
           ? rawTs.seconds * 1000
           : undefined;
+    const rawMobile =
+      data.mobileLayout && typeof data.mobileLayout === 'object'
+        ? (data.mobileLayout as Partial<HeroMobileLayoutConfig>)
+        : undefined;
     return {
       activeSlideId: typeof data.activeSlideId === 'string' ? data.activeSlideId : '',
       autoAdvanceSeconds:
         typeof data.autoAdvanceSeconds === 'number' && Number.isFinite(data.autoAdvanceSeconds)
           ? Math.min(30, Math.max(3, Math.round(data.autoAdvanceSeconds)))
           : DEFAULT_HERO_CONFIG.autoAdvanceSeconds,
+      ...(rawMobile ? { mobileLayout: { ...DEFAULT_HERO_MOBILE_LAYOUT, ...rawMobile } } : {}),
       updatedAtMs,
     };
   } catch (error) {

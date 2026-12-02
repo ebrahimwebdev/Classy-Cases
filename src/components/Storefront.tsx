@@ -100,6 +100,10 @@ import {
   fetchPublicStoreSettingsFromFirestore,
   type PublicStoreSettingsPayload,
 } from '../services/storeSettingsFirestore';
+import {
+  areCategoriesAtFactoryDefault,
+  hasLocalCategoriesChanges,
+} from '../services/settingsStorage';
 import { loadCustomerProfile } from '../services/userAccountService';
 import { readInitialStoreBootstrap } from '../utils/storeBootstrap';
 
@@ -481,8 +485,18 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
       }
       candidates.sort((a, b) => (b.ts !== a.ts ? b.ts - a.ts : b.rank - a.rank));
       resolvedServerSettings = candidates[0]?.item || serverSettings || cachedSettings || null;
-      resolvedServerCategories =
-        serverCategories.length > 0 ? serverCategories : cachedMeta.categories;
+      const serverCategoriesModified =
+        Boolean(data?.categoriesModified) || !areCategoriesAtFactoryDefault(serverCategories);
+      const shouldPreferCachedCategories =
+        !serverCategoriesModified &&
+        (hasLocalCategoriesChanges() || !areCategoriesAtFactoryDefault(cachedMeta.categories)) &&
+        cachedMeta.categories.length > 0 &&
+        !areCategoriesAtFactoryDefault(cachedMeta.categories);
+      resolvedServerCategories = shouldPreferCachedCategories
+        ? cachedMeta.categories
+        : serverCategories.length > 0
+          ? serverCategories
+          : cachedMeta.categories;
       resolvedServerProducts = serverProducts;
 
       if (resolvedServerSettings) {

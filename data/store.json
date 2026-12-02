@@ -313,5 +313,6 @@
   "expenses": [],
   "reviews": [],
   "adminAuth": null,
-  "catalogModified": false
+  "catalogModified": false,
+  "sessionSecret": "4bf34cd6d4c2e09e23f756afa0bb1dffac0e5794099e86d0e9c598227cd54810"
 }

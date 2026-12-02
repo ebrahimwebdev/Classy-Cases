@@ -6,6 +6,7 @@ import { MobileHorizontalTrack, MOBILE_SLIDE_CARD_CLASS } from './MobileHorizont
 interface PhoneCaseCardProps {
   product: PhoneCaseProduct;
   isWishlisted: boolean;
+  priority?: boolean;
   className?: string;
   onSelectProduct: (product: PhoneCaseProduct) => void;
   onQuickView?: (product: PhoneCaseProduct) => void;
@@ -16,6 +17,7 @@ interface PhoneCaseCardProps {
 export function PhoneCaseCard({
   product,
   isWishlisted,
+  priority = false,
   className = '',
   onSelectProduct,
   onQuickView,
@@ -42,6 +44,8 @@ export function PhoneCaseCard({
             <img
               src={product.image}
               alt={product.title}
+              loading={priority ? 'eager' : 'lazy'}
+              fetchPriority={priority ? 'high' : 'auto'}
               decoding="async"
               draggable={false}
               referrerPolicy="no-referrer"
@@ -225,10 +229,11 @@ export function PhoneCaseGrid({
       {useMobileHorizontalSlider ? (
         <>
           <MobileHorizontalTrack className="sm:hidden">
-            {mobileSliderItems.map((product) => (
+            {mobileSliderItems.map((product, idx) => (
               <PhoneCaseCard
                 key={`mobile-${product.id}`}
                 product={product}
+                priority={idx < 5}
                 isWishlisted={wishlist.includes(product.id)}
                 className={MOBILE_SLIDE_CARD_CLASS}
                 onSelectProduct={onSelectProduct}
@@ -240,10 +245,11 @@ export function PhoneCaseGrid({
           </MobileHorizontalTrack>
 
           <div className={`hidden sm:grid ${sliderDesktopCols} gap-3 sm:gap-4`}>
-            {products.map((product) => (
+            {products.map((product, idx) => (
               <PhoneCaseCard
                 key={product.id}
                 product={product}
+                priority={idx < 5}
                 isWishlisted={wishlist.includes(product.id)}
                 onSelectProduct={onSelectProduct}
                 onQuickView={onQuickView}
@@ -255,10 +261,11 @@ export function PhoneCaseGrid({
         </>
       ) : (
         <div className={`grid ${fullGridCols} gap-2.5 sm:gap-4`}>
-          {products.map((product) => (
+          {products.map((product, idx) => (
             <PhoneCaseCard
               key={product.id}
               product={product}
+              priority={idx < 5}
               isWishlisted={wishlist.includes(product.id)}
               onSelectProduct={onSelectProduct}
               onQuickView={onQuickView}

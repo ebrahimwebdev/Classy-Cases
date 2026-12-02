@@ -152,6 +152,7 @@ import {
   saveStoreSettingsToFirestore,
   setPendingSettingsSync,
 } from '../services/storeSettingsFirestore';
+import { fetchWithTimeout, withTimeout } from '../utils/asyncTimeout';
 
 type AdminSection =
   | 'Dashboard'
@@ -466,10 +467,14 @@ export function AdminDashboard({
     setDataLoading(true);
     setOverviewError('');
     try {
-      const res = await fetch('/api/admin/overview', {
-        credentials: 'same-origin',
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await fetchWithTimeout(
+        '/api/admin/overview',
+        {
+          credentials: 'same-origin',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+        18000
+      );
       if (res.status === 401) {
         setAdminToken(null);
         return;
@@ -501,16 +506,20 @@ export function AdminDashboard({
                 return match?.image ? { ...p, image: match.image } : p;
               })
             : storedProducts;
-          const syncRes = await fetch('/api/admin/products/sync', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Requested-With': 'XMLHttpRequest',
-              Authorization: `Bearer ${token}`,
+          const syncRes = await fetchWithTimeout(
+            '/api/admin/products/sync',
+            {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({ products: hydratedStored }),
             },
-            body: JSON.stringify({ products: hydratedStored }),
-          }).catch(() => null);
+            15000
+          ).catch(() => null);
           if (syncRes?.ok) {
             const syncData = await syncRes.json().catch(() => ({}));
             effectiveProducts = syncData.products || hydratedStored;
@@ -541,16 +550,20 @@ export function AdminDashboard({
           ((cachedSettings.updatedAtMs || 0) > (serverSettings?.updatedAtMs || 0) &&
             (cachedSettings.updatedAtMs || 0) > 0))
       ) {
-        const restoreRes = await fetch('/api/admin/settings', {
-          method: 'PUT',
-          credentials: 'same-origin',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'XMLHttpRequest',
-            Authorization: `Bearer ${token}`,
+        const restoreRes = await fetchWithTimeout(
+          '/api/admin/settings',
+          {
+            method: 'PUT',
+            credentials: 'same-origin',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'XMLHttpRequest',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify(cachedSettings),
           },
-          body: JSON.stringify(cachedSettings),
-        }).catch(() => null);
+          15000
+        ).catch(() => null);
         if (restoreRes?.ok) {
           const restoreData = await restoreRes.json().catch(() => ({}));
           effectiveSettings = restoreData.settings || cachedSettings;
@@ -574,16 +587,20 @@ export function AdminDashboard({
         storedCategories.length > 0 &&
         !areCategoriesAtFactoryDefault(storedCategories)
       ) {
-        const catSyncRes = await fetch('/api/admin/categories/sync', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'XMLHttpRequest',
-            Authorization: `Bearer ${token}`,
+        const catSyncRes = await fetchWithTimeout(
+          '/api/admin/categories/sync',
+          {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'XMLHttpRequest',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ categories: storedCategories, replace: true }),
           },
-          body: JSON.stringify({ categories: storedCategories, replace: true }),
-        }).catch(() => null);
+          15000
+        ).catch(() => null);
         if (catSyncRes?.ok) {
           const catSyncData = await catSyncRes.json().catch(() => ({}));
           mergedCategories = Array.isArray(catSyncData.categories)
@@ -633,16 +650,20 @@ export function AdminDashboard({
             firestoreExpensesRes,
             firestoreReviewsRes,
             firestoreSubscribersRes,
-          ] = await Promise.allSettled([
-            fetchAdminCategoriesFromFirestore(),
-            fetchAdminStoreSettingsFromFirestore(),
-            fetchAdminProductsFromFirestore(),
-            fetchAdminOrdersFromFirestore(),
-            fetchAdminCouponsFromFirestore(),
-            fetchAdminExpensesFromFirestore(),
-            fetchPublicReviewsFromFirestore(),
-            fetchAdminSubscribersFromFirestore(),
-          ]);
+          ] = await withTimeout(
+            Promise.allSettled([
+              fetchAdminCategoriesFromFirestore(),
+              fetchAdminStoreSettingsFromFirestore(),
+              fetchAdminProductsFromFirestore(),
+              fetchAdminOrdersFromFirestore(),
+              fetchAdminCouponsFromFirestore(),
+              fetchAdminExpensesFromFirestore(),
+              fetchPublicReviewsFromFirestore(),
+              fetchAdminSubscribersFromFirestore(),
+            ]),
+            12000,
+            'Cloud Sync read'
+          );
 
           if (firestoreCategoriesRes.status === 'fulfilled') {
             try {
@@ -652,19 +673,23 @@ export function AdminDashboard({
                 const missingOnServer = firestoreCategories.filter((c) => !serverIds.has(c.id));
                 const shouldReplaceDefaults = !serverCatsModified && !hasLocalCategoriesChanges();
                 if (shouldReplaceDefaults || missingOnServer.length > 0) {
-                  const syncRes = await fetch('/api/admin/categories/sync', {
-                    method: 'POST',
-                    credentials: 'same-origin',
-                    headers: {
-                      'Content-Type': 'application/json',
-                      'X-Requested-With': 'XMLHttpRequest',
-                      Authorization: `Bearer ${token}`,
+                  const syncRes = await fetchWithTimeout(
+                    '/api/admin/categories/sync',
+                    {
+                      method: 'POST',
+                      credentials: 'same-origin',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                        Authorization: `Bearer ${token}`,
+                      },
+                      body: JSON.stringify({
+                        categories: firestoreCategories,
+                        ...(shouldReplaceDefaults ? { replace: true } : {}),
+                      }),
                     },
-                    body: JSON.stringify({
-                      categories: firestoreCategories,
-                      ...(shouldReplaceDefaults ? { replace: true } : {}),
-                    }),
-                  });
+                    15000
+                  );
                   if (syncRes.ok) {
                     const syncData = await syncRes.json().catch(() => ({}));
                     if (Array.isArray(syncData.categories)) {
@@ -673,7 +698,11 @@ export function AdminDashboard({
                   }
                 }
               } else if (serverCategories.length > 0) {
-                await syncCategoriesToFirestore(serverCategories);
+                await withTimeout(
+                  syncCategoriesToFirestore(serverCategories),
+                  12000,
+                  'Category Cloud Sync'
+                );
               }
             } catch (catSyncErr) {
               if (!firstSyncError) firstSyncError = catSyncErr;
@@ -699,16 +728,20 @@ export function AdminDashboard({
                   remote.publicSettings,
                   remote.privateData
                 );
-                const hydrateRes = await fetch('/api/admin/settings', {
-                  method: 'PUT',
-                  credentials: 'same-origin',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    'X-Requested-With': 'XMLHttpRequest',
-                    Authorization: `Bearer ${token}`,
+                const hydrateRes = await fetchWithTimeout(
+                  '/api/admin/settings',
+                  {
+                    method: 'PUT',
+                    credentials: 'same-origin',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      'X-Requested-With': 'XMLHttpRequest',
+                      Authorization: `Bearer ${token}`,
+                    },
+                    body: JSON.stringify(hydrated),
                   },
-                  body: JSON.stringify(hydrated),
-                }).catch(() => null);
+                  15000
+                ).catch(() => null);
                 if (hydrateRes?.ok) {
                   const hData = await hydrateRes.json().catch(() => ({}));
                   effectiveSettings = (hData.settings || hydrated) as StoreSettings;
@@ -717,8 +750,18 @@ export function AdminDashboard({
                 }
                 saveCachedAdminSettings(effectiveSettings);
                 setPendingSettingsSync(false);
-              } else if (!localDefault || hasPendingSettingsSync() || !remote.publicSettings) {
-                effectiveSettings = await saveStoreSettingsToFirestore(effectiveSettings);
+              } else if (
+                !localDefault ||
+                hasPendingSettingsSync() ||
+                !remote.publicSettings
+              ) {
+                if (localTs > remoteTs || !remote.publicSettings || hasPendingSettingsSync()) {
+                  effectiveSettings = await withTimeout(
+                    saveStoreSettingsToFirestore(effectiveSettings),
+                    12000,
+                    'Settings Cloud Sync'
+                  );
+                }
               }
             } catch (settingsSyncErr) {
               if (!firstSyncError) firstSyncError = settingsSyncErr;
@@ -738,21 +781,36 @@ export function AdminDashboard({
                 (m, p) => Math.max(m, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
                 0
               );
+              const remoteById = new Map(remoteProducts.map((rp) => [rp.id, rp]));
+              const localIds = new Set(effectiveProducts.map((lp) => lp.id));
+              const hasMissingOrNewerLocalProduct = effectiveProducts.some((lp) => {
+                const rp = remoteById.get(lp.id);
+                if (!rp) return true;
+                return (lp.updatedAtMs || 0) > (rp.updatedAtMs || 0);
+              });
+              const hasStaleRemoteProduct =
+                Boolean(data.catalogModified || hasLocalCatalogChanges()) &&
+                remoteProducts.some((rp) => !localIds.has(rp.id));
+
               if (
                 remoteProducts.length > 0 &&
                 ((maxRemoteProdTs > maxLocalProdTs && !hasLocalCatalogChanges()) ||
                   (!data.catalogModified && !hasLocalCatalogChanges() && maxRemoteProdTs > 0))
               ) {
-                const syncProdRes = await fetch('/api/admin/products/sync', {
-                  method: 'POST',
-                  credentials: 'same-origin',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    'X-Requested-With': 'XMLHttpRequest',
-                    Authorization: `Bearer ${token}`,
+                const syncProdRes = await fetchWithTimeout(
+                  '/api/admin/products/sync',
+                  {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      'X-Requested-With': 'XMLHttpRequest',
+                      Authorization: `Bearer ${token}`,
+                    },
+                    body: JSON.stringify({ products: remoteProducts }),
                   },
-                  body: JSON.stringify({ products: remoteProducts }),
-                }).catch(() => null);
+                  15000
+                ).catch(() => null);
                 if (syncProdRes?.ok) {
                   const spData = await syncProdRes.json().catch(() => ({}));
                   effectiveProducts = spData.products || remoteProducts;
@@ -763,13 +821,17 @@ export function AdminDashboard({
               } else if (
                 effectiveProducts.length > 0 &&
                 (remoteProducts.length === 0 ||
-                  data.catalogModified ||
-                  hasLocalCatalogChanges() ||
+                  hasMissingOrNewerLocalProduct ||
+                  hasStaleRemoteProduct ||
                   maxLocalProdTs > maxRemoteProdTs)
               ) {
-                await syncProductsToFirestore(effectiveProducts, {
-                  removeStaleRemote: Boolean(data.catalogModified || hasLocalCatalogChanges()),
-                });
+                await withTimeout(
+                  syncProductsToFirestore(effectiveProducts, {
+                    removeStaleRemote: Boolean(data.catalogModified || hasLocalCatalogChanges()),
+                  }),
+                  15000,
+                  'Product Cloud Sync'
+                );
               }
             } catch (prodSyncErr) {
               if (!firstSyncError) firstSyncError = prodSyncErr;
@@ -793,16 +855,20 @@ export function AdminDashboard({
               });
 
               if (toSyncToServer.length > 0) {
-                const ordSyncRes = await fetch('/api/admin/orders/sync', {
-                  method: 'POST',
-                  credentials: 'same-origin',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    'X-Requested-With': 'XMLHttpRequest',
-                    Authorization: `Bearer ${token}`,
+                const ordSyncRes = await fetchWithTimeout(
+                  '/api/admin/orders/sync',
+                  {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      'X-Requested-With': 'XMLHttpRequest',
+                      Authorization: `Bearer ${token}`,
+                    },
+                    body: JSON.stringify({ orders: toSyncToServer }),
                   },
-                  body: JSON.stringify({ orders: toSyncToServer }),
-                }).catch(() => null);
+                  15000
+                ).catch(() => null);
                 if (ordSyncRes?.ok) {
                   const ordData = await ordSyncRes.json().catch(() => ({}));
                   if (Array.isArray(ordData.orders)) {
@@ -820,7 +886,11 @@ export function AdminDashboard({
                 return localMs > remoteMs;
               });
               if (toPushToFirestore.length > 0) {
-                await syncCustomerOrdersBatchToFirestoreAsAdmin(toPushToFirestore);
+                await withTimeout(
+                  syncCustomerOrdersBatchToFirestoreAsAdmin(toPushToFirestore),
+                  12000,
+                  'Orders Cloud Sync'
+                );
               }
             } catch (ordSyncErr) {
               if (!firstSyncError) firstSyncError = ordSyncErr;
@@ -838,16 +908,20 @@ export function AdminDashboard({
                 (c) => !serverIds.has(c.id) && !serverCodes.has(c.code.trim().toUpperCase())
               );
               if (missingOnServer.length > 0) {
-                const coupSyncRes = await fetch('/api/admin/coupons/sync', {
-                  method: 'POST',
-                  credentials: 'same-origin',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    'X-Requested-With': 'XMLHttpRequest',
-                    Authorization: `Bearer ${token}`,
+                const coupSyncRes = await fetchWithTimeout(
+                  '/api/admin/coupons/sync',
+                  {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      'X-Requested-With': 'XMLHttpRequest',
+                      Authorization: `Bearer ${token}`,
+                    },
+                    body: JSON.stringify({ coupons: missingOnServer }),
                   },
-                  body: JSON.stringify({ coupons: missingOnServer }),
-                }).catch(() => null);
+                  15000
+                ).catch(() => null);
                 if (coupSyncRes?.ok) {
                   const coupData = await coupSyncRes.json().catch(() => ({}));
                   if (Array.isArray(coupData.coupons)) {
@@ -861,7 +935,11 @@ export function AdminDashboard({
                 (c) => !remoteIds.has(c.id) && !remoteCodes.has(c.code.trim().toUpperCase())
               );
               if (missingInFirestore.length > 0) {
-                await syncCouponsBatchToFirestore(missingInFirestore);
+                await withTimeout(
+                  syncCouponsBatchToFirestore(missingInFirestore),
+                  12000,
+                  'Coupons Cloud Sync'
+                );
               }
             } catch (coupSyncErr) {
               if (!firstSyncError) firstSyncError = coupSyncErr;
@@ -876,16 +954,20 @@ export function AdminDashboard({
               const serverIds = new Set(mergedExpenses.map((e) => e.id));
               const missingOnServer = remoteExpenses.filter((e) => !serverIds.has(e.id));
               if (missingOnServer.length > 0) {
-                const expSyncRes = await fetch('/api/admin/expenses/sync', {
-                  method: 'POST',
-                  credentials: 'same-origin',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    'X-Requested-With': 'XMLHttpRequest',
-                    Authorization: `Bearer ${token}`,
+                const expSyncRes = await fetchWithTimeout(
+                  '/api/admin/expenses/sync',
+                  {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      'X-Requested-With': 'XMLHttpRequest',
+                      Authorization: `Bearer ${token}`,
+                    },
+                    body: JSON.stringify({ expenses: missingOnServer }),
                   },
-                  body: JSON.stringify({ expenses: missingOnServer }),
-                }).catch(() => null);
+                  15000
+                ).catch(() => null);
                 if (expSyncRes?.ok) {
                   const expData = await expSyncRes.json().catch(() => ({}));
                   if (Array.isArray(expData.expenses)) {
@@ -897,7 +979,11 @@ export function AdminDashboard({
               const remoteIds = new Set(remoteExpenses.map((e) => e.id));
               const missingInFirestore = mergedExpenses.filter((e) => !remoteIds.has(e.id));
               if (missingInFirestore.length > 0) {
-                await syncExpensesBatchToFirestore(missingInFirestore);
+                await withTimeout(
+                  syncExpensesBatchToFirestore(missingInFirestore),
+                  12000,
+                  'Expenses Cloud Sync'
+                );
               }
             } catch (expSyncErr) {
               if (!firstSyncError) firstSyncError = expSyncErr;
@@ -912,16 +998,20 @@ export function AdminDashboard({
               const serverIds = new Set(mergedReviews.map((r) => r.id));
               const missingOnServer = remoteReviews.filter((r) => !serverIds.has(r.id));
               if (missingOnServer.length > 0) {
-                const revSyncRes = await fetch('/api/admin/reviews/sync', {
-                  method: 'POST',
-                  credentials: 'same-origin',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    'X-Requested-With': 'XMLHttpRequest',
-                    Authorization: `Bearer ${token}`,
+                const revSyncRes = await fetchWithTimeout(
+                  '/api/admin/reviews/sync',
+                  {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      'X-Requested-With': 'XMLHttpRequest',
+                      Authorization: `Bearer ${token}`,
+                    },
+                    body: JSON.stringify({ reviews: missingOnServer }),
                   },
-                  body: JSON.stringify({ reviews: missingOnServer }),
-                }).catch(() => null);
+                  15000
+                ).catch(() => null);
                 if (revSyncRes?.ok) {
                   const revData = await revSyncRes.json().catch(() => ({}));
                   if (Array.isArray(revData.reviews)) {
@@ -932,7 +1022,11 @@ export function AdminDashboard({
               const remoteIds = new Set(remoteReviews.map((r) => r.id));
               const missingInFirestore = mergedReviews.filter((r) => !remoteIds.has(r.id));
               if (missingInFirestore.length > 0) {
-                await syncReviewsBatchToFirestore(missingInFirestore);
+                await withTimeout(
+                  syncReviewsBatchToFirestore(missingInFirestore),
+                  12000,
+                  'Reviews Cloud Sync'
+                );
               }
             } catch (revSyncErr) {
               if (!firstSyncError) firstSyncError = revSyncErr;
@@ -944,21 +1038,27 @@ export function AdminDashboard({
           if (firestoreSubscribersRes.status === 'fulfilled') {
             try {
               const remoteSubscribers = firestoreSubscribersRes.value;
-              const serverEmails = new Set(mergedSubscribers.map((s) => s.email.trim().toLowerCase()));
+              const serverEmails = new Set(
+                mergedSubscribers.map((s) => s.email.trim().toLowerCase())
+              );
               const missingOnServer = remoteSubscribers.filter(
                 (s) => s.email && !serverEmails.has(s.email.trim().toLowerCase())
               );
               if (missingOnServer.length > 0) {
-                const subSyncRes = await fetch('/api/admin/subscribers/sync', {
-                  method: 'POST',
-                  credentials: 'same-origin',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    'X-Requested-With': 'XMLHttpRequest',
-                    Authorization: `Bearer ${token}`,
+                const subSyncRes = await fetchWithTimeout(
+                  '/api/admin/subscribers/sync',
+                  {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      'X-Requested-With': 'XMLHttpRequest',
+                      Authorization: `Bearer ${token}`,
+                    },
+                    body: JSON.stringify({ subscribers: missingOnServer }),
                   },
-                  body: JSON.stringify({ subscribers: missingOnServer }),
-                }).catch(() => null);
+                  15000
+                ).catch(() => null);
                 if (subSyncRes?.ok) {
                   const subData = await subSyncRes.json().catch(() => ({}));
                   if (Array.isArray(subData.subscribers)) {
@@ -973,7 +1073,11 @@ export function AdminDashboard({
                 (s) => s.email && !remoteEmails.has(s.email.trim().toLowerCase())
               );
               if (missingInFirestore.length > 0) {
-                await syncSubscribersBatchToFirestore(missingInFirestore);
+                await withTimeout(
+                  syncSubscribersBatchToFirestore(missingInFirestore),
+                  12000,
+                  'Subscribers Cloud Sync'
+                );
               }
             } catch (subSyncErr) {
               if (!firstSyncError) firstSyncError = subSyncErr;
@@ -983,10 +1087,14 @@ export function AdminDashboard({
           }
 
           if (analyticsNeedsRefresh) {
-            const refreshedRes = await fetch('/api/admin/overview', {
-              credentials: 'same-origin',
-              headers: { Authorization: `Bearer ${token}` },
-            }).catch(() => null);
+            const refreshedRes = await fetchWithTimeout(
+              '/api/admin/overview',
+              {
+                credentials: 'same-origin',
+                headers: { Authorization: `Bearer ${token}` },
+              },
+              15000
+            ).catch(() => null);
             if (refreshedRes?.ok) {
               const refreshedData = await refreshedRes.json().catch(() => null);
               if (refreshedData?.analytics) {
@@ -1028,10 +1136,14 @@ export function AdminDashboard({
       }
 
       try {
-        const custRes = await fetch('/api/admin/customers?status=registered&sortBy=newest&limit=25', {
-          credentials: 'same-origin',
-          headers: { Authorization: `Bearer ${token}` },
-        });
+        const custRes = await fetchWithTimeout(
+          '/api/admin/customers?status=registered&sortBy=newest&limit=25',
+          {
+            credentials: 'same-origin',
+            headers: { Authorization: `Bearer ${token}` },
+          },
+          12000
+        );
         if (custRes.ok) {
           const custData = await custRes.json().catch(() => ({}));
           if (Array.isArray(custData.customers)) {
@@ -1042,9 +1154,15 @@ export function AdminDashboard({
         // Non-fatal: Firestore stream still provides live registrations
       }
     } catch (err) {
-      setOverviewError(
-        err instanceof Error ? err.message : 'Unable to reach store server while loading settings.'
-      );
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setOverviewError('Store server request timed out. Retrying may help.');
+      } else {
+        setOverviewError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to reach store server while loading settings.'
+        );
+      }
     } finally {
       setDataLoading(false);
     }
@@ -1105,10 +1223,14 @@ export function AdminDashboard({
     try {
       if (settings) {
         try {
-          const syncedSettings = await saveStoreSettingsToFirestore({
-            ...settings,
-            updatedAtMs: Math.max(Date.now(), settings.updatedAtMs || 0),
-          });
+          const syncedSettings = await withTimeout(
+            saveStoreSettingsToFirestore({
+              ...settings,
+              updatedAtMs: Math.max(Date.now(), settings.updatedAtMs || 0),
+            }),
+            15000,
+            'Settings Cloud Sync'
+          );
           setSettings(syncedSettings);
           syncStorefrontMetaCacheFromAdmin(syncedSettings, categories);
         } catch (err) {
@@ -1117,49 +1239,61 @@ export function AdminDashboard({
       }
       if (categories.length > 0) {
         try {
-          await syncCategoriesToFirestore(categories);
+          await withTimeout(syncCategoriesToFirestore(categories), 15000, 'Category Cloud Sync');
         } catch (err) {
           if (!firstManualSyncErr) firstManualSyncErr = err;
         }
       }
       if (products.length > 0) {
         try {
-          await syncProductsToFirestore(products, { removeStaleRemote: true });
+          await withTimeout(
+            syncProductsToFirestore(products, { removeStaleRemote: true }),
+            15000,
+            'Product Cloud Sync'
+          );
         } catch (err) {
           if (!firstManualSyncErr) firstManualSyncErr = err;
         }
       }
       if (orders.length > 0) {
         try {
-          await syncCustomerOrdersBatchToFirestoreAsAdmin(orders);
+          await withTimeout(
+            syncCustomerOrdersBatchToFirestoreAsAdmin(orders),
+            15000,
+            'Orders Cloud Sync'
+          );
         } catch (err) {
           if (!firstManualSyncErr) firstManualSyncErr = err;
         }
       }
       if (coupons.length > 0) {
         try {
-          await syncCouponsBatchToFirestore(coupons);
+          await withTimeout(syncCouponsBatchToFirestore(coupons), 15000, 'Coupons Cloud Sync');
         } catch (err) {
           if (!firstManualSyncErr) firstManualSyncErr = err;
         }
       }
       if (expenses.length > 0) {
         try {
-          await syncExpensesBatchToFirestore(expenses);
+          await withTimeout(syncExpensesBatchToFirestore(expenses), 15000, 'Expenses Cloud Sync');
         } catch (err) {
           if (!firstManualSyncErr) firstManualSyncErr = err;
         }
       }
       if (reviews.length > 0) {
         try {
-          await syncReviewsBatchToFirestore(reviews);
+          await withTimeout(syncReviewsBatchToFirestore(reviews), 15000, 'Reviews Cloud Sync');
         } catch (err) {
           if (!firstManualSyncErr) firstManualSyncErr = err;
         }
       }
       if (subscribers.length > 0) {
         try {
-          await syncSubscribersBatchToFirestore(subscribers);
+          await withTimeout(
+            syncSubscribersBatchToFirestore(subscribers),
+            15000,
+            'Subscribers Cloud Sync'
+          );
         } catch (err) {
           if (!firstManualSyncErr) firstManualSyncErr = err;
         }
@@ -1399,6 +1533,7 @@ export function AdminDashboard({
   }
 
   function openAddProduct() {
+    setProductSaving(false);
     setEditingProduct(null);
     setPrefillProductCategories(null);
     setActiveSection('Products');
@@ -1406,6 +1541,7 @@ export function AdminDashboard({
   }
 
   function openEditProduct(p: Product) {
+    setProductSaving(false);
     setEditingProduct(p);
     setPrefillProductCategories(null);
     setActiveSection('Products');
@@ -1421,6 +1557,7 @@ export function AdminDashboard({
       visited.add(parent.id);
       rootCat = parent;
     }
+    setProductSaving(false);
     setEditingProduct(null);
     setPrefillProductCategories(
       rootCat.id !== cat.id
@@ -1436,12 +1573,17 @@ export function AdminDashboard({
       throw new Error('Admin session expired. Please sign in again.');
     }
     setProductSaving(true);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 25000);
+    let savedProduct: Product | null = null;
+    let savedIndex = 0;
     try {
       const url = editingProduct ? `/api/admin/products/${editingProduct.id}` : '/api/admin/products';
       const method = editingProduct ? 'PUT' : 'POST';
       const res = await fetch(url, {
         method,
         credentials: 'same-origin',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
@@ -1459,33 +1601,61 @@ export function AdminDashboard({
       }
       if (data.product) {
         const saved: Product = data.product;
+        savedProduct = saved;
         const exists = products.some((p) => p.id === saved.id);
         const nextProducts = exists
           ? products.map((p) => (p.id === saved.id ? saved : p))
           : [saved, ...products];
+        savedIndex = Math.max(0, nextProducts.findIndex((p) => p.id === saved.id));
         persistProducts(nextProducts, true);
       }
       setProductEditorOpen(false);
       setEditingProduct(null);
       setPrefillProductCategories(null);
-      await fetchOverview(adminToken, { markLocalChanges: true });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw new Error('Save request timed out. Please try again.');
+      }
+      throw err;
     } finally {
+      window.clearTimeout(timeoutId);
       setProductSaving(false);
     }
+
+    if (savedProduct && auth.currentUser) {
+      void saveProductToFirestore(savedProduct, savedIndex).catch((err) => {
+        console.warn('Firestore product save sync skipped:', err);
+      });
+    }
+    void fetchOverview(adminToken, { markLocalChanges: true });
   }
 
   async function handleCreateImportedProduct(payload: ProductEditorPayload) {
     if (!adminToken) return;
-    const res = await fetch('/api/admin/products', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-        Authorization: `Bearer ${adminToken}`,
-      },
-      body: JSON.stringify(payload),
-    });
+    let res: Response;
+    try {
+      res = await fetchWithTimeout(
+        '/api/admin/products',
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify(payload),
+        },
+        20000
+      );
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        const msg = 'Import request timed out. Please try again.';
+        setOverviewError(msg);
+        throw new Error(msg);
+      }
+      throw err;
+    }
     const data = await res.json().catch(() => ({}));
     if (res.status === 401) {
       setAdminToken(null);
@@ -1498,73 +1668,107 @@ export function AdminDashboard({
     }
     if (data.product) {
       persistProducts([data.product, ...products], true);
+      if (auth.currentUser) {
+        void withTimeout(saveProductToFirestore(data.product, 0), 10000, 'Product Firestore sync').catch(() => {});
+      }
     }
-    await fetchOverview(adminToken, { markLocalChanges: true });
+    void fetchOverview(adminToken, { markLocalChanges: true });
   }
 
   async function handleToggleProductActive(p: Product) {
     if (!adminToken) return;
-    const res = await fetch(`/api/admin/products/${p.id}`, {
-      method: 'PUT',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-        Authorization: `Bearer ${adminToken}`,
-      },
-      body: JSON.stringify({ ...p, active: p.active === false }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.status === 401) {
-      setAdminToken(null);
-      return;
-    }
-    if (!res.ok) {
-      setOverviewError(data.error || `Failed to update status for "${p.title}".`);
-      return;
-    }
-    if (data.product) {
-      const exists = products.some((item) => item.id === data.product.id);
-      persistProducts(
-        exists
-          ? products.map((item) => (item.id === p.id ? data.product : item))
-          : [data.product, ...products],
-        true
+    try {
+      const res = await fetchWithTimeout(
+        `/api/admin/products/${p.id}`,
+        {
+          method: 'PUT',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({ ...p, active: p.active === false }),
+        },
+        20000
+      );
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        setAdminToken(null);
+        return;
+      }
+      if (!res.ok) {
+        setOverviewError(data.error || `Failed to update status for "${p.title}".`);
+        return;
+      }
+      if (data.product) {
+        const exists = products.some((item) => item.id === data.product.id);
+        persistProducts(
+          exists
+            ? products.map((item) => (item.id === p.id ? data.product : item))
+            : [data.product, ...products],
+          true
+        );
+        if (auth.currentUser) {
+          const idx = Math.max(0, products.findIndex((item) => item.id === p.id));
+          void withTimeout(saveProductToFirestore(data.product, idx), 10000, 'Product Firestore sync').catch(() => {});
+        }
+      }
+      void fetchOverview(adminToken, { markLocalChanges: true });
+    } catch (err) {
+      setOverviewError(
+        err instanceof DOMException && err.name === 'AbortError'
+          ? 'Status update timed out. Please try again.'
+          : `Failed to update status for "${p.title}".`
       );
     }
-    fetchOverview(adminToken, { markLocalChanges: true });
   }
 
   async function handleDuplicateProduct(p: Product) {
     if (!adminToken) return;
-    const res = await fetch('/api/admin/products', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-        Authorization: `Bearer ${adminToken}`,
-      },
-      body: JSON.stringify({
-        ...p,
-        title: `${p.title} (Copy)`,
-        sku: `${p.sku}-${Math.floor(10 + Math.random() * 90)}`,
-        slug: `${p.slug}-copy-${Math.floor(10 + Math.random() * 90)}`,
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.status === 401) {
-      setAdminToken(null);
-      return;
+    try {
+      const res = await fetchWithTimeout(
+        '/api/admin/products',
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({
+            ...p,
+            title: `${p.title} (Copy)`,
+            sku: `${p.sku}-${Math.floor(10 + Math.random() * 90)}`,
+            slug: `${p.slug}-copy-${Math.floor(10 + Math.random() * 90)}`,
+          }),
+        },
+        20000
+      );
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        setAdminToken(null);
+        return;
+      }
+      if (!res.ok) {
+        setOverviewError(data.error || `Failed to duplicate "${p.title}".`);
+        return;
+      }
+      if (data.product) {
+        persistProducts([data.product, ...products], true);
+        if (auth.currentUser) {
+          void withTimeout(saveProductToFirestore(data.product, 0), 10000, 'Product Firestore sync').catch(() => {});
+        }
+      }
+      void fetchOverview(adminToken, { markLocalChanges: true });
+    } catch (err) {
+      setOverviewError(
+        err instanceof DOMException && err.name === 'AbortError'
+          ? 'Duplicate request timed out. Please try again.'
+          : `Failed to duplicate "${p.title}".`
+      );
     }
-    if (!res.ok) {
-      setOverviewError(data.error || `Failed to duplicate "${p.title}".`);
-      return;
-    }
-    if (data.product) {
-      persistProducts([data.product, ...products], true);
-    }
-    fetchOverview(adminToken, { markLocalChanges: true });
   }
 
   async function handleCreateCategoryByName(input: string | CategoryFormPayload) {
@@ -1576,16 +1780,28 @@ export function AdminDashboard({
     if (!payload.name) {
       throw new Error('Category name is required.');
     }
-    const res = await fetch('/api/admin/categories', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-        Authorization: `Bearer ${adminToken}`,
-      },
-      body: JSON.stringify(payload),
-    });
+    let res: Response;
+    try {
+      res = await fetchWithTimeout(
+        '/api/admin/categories',
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify(payload),
+        },
+        20000
+      );
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw new Error('Save request timed out. Please try again.');
+      }
+      throw err;
+    }
     const data = await res.json().catch(() => ({}));
     if (res.status === 401) {
       setAdminToken(null);
@@ -1603,12 +1819,16 @@ export function AdminDashboard({
         syncStorefrontMetaCacheFromAdmin(settings, nextList);
       }
       if (auth.currentUser) {
-        await saveCategoryToFirestore(createdCategory, categories.length, nextList).catch((err) => {
+        void withTimeout(
+          saveCategoryToFirestore(createdCategory, categories.length, nextList),
+          10000,
+          'Category Firestore create'
+        ).catch((err) => {
           console.warn('Firestore category create sync skipped:', err);
         });
       }
     }
-    await fetchOverview(adminToken, { markLocalChanges: true });
+    void fetchOverview(adminToken, { markLocalChanges: true });
   }
 
   async function handleUpdateCategory(id: string, patch: Partial<CategoryFormPayload>) {
@@ -1622,16 +1842,28 @@ export function AdminDashboard({
           ...patch,
         }
       : patch;
-    const res = await fetch(`/api/admin/categories/${id}`, {
-      method: 'PUT',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-        Authorization: `Bearer ${adminToken}`,
-      },
-      body: JSON.stringify(fullPatch),
-    });
+    let res: Response;
+    try {
+      res = await fetchWithTimeout(
+        `/api/admin/categories/${id}`,
+        {
+          method: 'PUT',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify(fullPatch),
+        },
+        20000
+      );
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw new Error('Save request timed out. Please try again.');
+      }
+      throw err;
+    }
     const data = await res.json().catch(() => ({}));
     if (res.status === 401) {
       setAdminToken(null);
@@ -1653,59 +1885,83 @@ export function AdminDashboard({
         syncStorefrontMetaCacheFromAdmin(settings, nextList);
       }
       if (auth.currentUser) {
-        await saveCategoryToFirestore(updatedCategory, idx, nextList).catch((err) => {
+        void withTimeout(
+          saveCategoryToFirestore(updatedCategory, idx, nextList),
+          10000,
+          'Category Firestore update'
+        ).catch((err) => {
           console.warn('Firestore category update sync skipped:', err);
         });
       }
     }
-    await fetchOverview(adminToken, { markLocalChanges: true });
+    void fetchOverview(adminToken, { markLocalChanges: true });
   }
 
   async function handleDeleteProduct(id: string) {
     if (!adminToken) return;
-    const res = await fetch(`/api/admin/products/${id}`, {
-      method: 'DELETE',
-      credentials: 'same-origin',
-      headers: {
-        'X-Requested-With': 'XMLHttpRequest',
-        Authorization: `Bearer ${adminToken}`,
-      },
-    });
-    if (res.ok) {
-      persistProducts(
-        products.filter((p) => p.id !== id),
-        true
+    try {
+      const res = await fetchWithTimeout(
+        `/api/admin/products/${id}`,
+        {
+          method: 'DELETE',
+          credentials: 'same-origin',
+          headers: {
+            'X-Requested-With': 'XMLHttpRequest',
+            Authorization: `Bearer ${adminToken}`,
+          },
+        },
+        20000
       );
-      if (auth.currentUser) {
-        void deleteProductFromFirestore(id).catch((err) => {
-          setCloudSyncStatus('failed');
-          setCloudSyncError(formatCloudSyncError(err));
-        });
-      } else {
-        setCloudSyncStatus('pending');
+      if (res.ok) {
+        persistProducts(
+          products.filter((p) => p.id !== id),
+          true
+        );
+        if (auth.currentUser) {
+          void withTimeout(deleteProductFromFirestore(id), 10000, 'Product Firestore delete').catch(
+            (err) => {
+              setCloudSyncStatus('failed');
+              setCloudSyncError(formatCloudSyncError(err));
+            }
+          );
+        } else {
+          setCloudSyncStatus('pending');
+        }
+        void fetchOverview(adminToken, { markLocalChanges: true });
       }
-      fetchOverview(adminToken, { markLocalChanges: true });
+    } catch (err) {
+      setOverviewError(
+        err instanceof DOMException && err.name === 'AbortError'
+          ? 'Delete request timed out. Please try again.'
+          : 'Failed to delete product.'
+      );
     }
   }
 
   async function handleUpdateOrderStatus(orderId: string, fulfillmentStatus: FulfillmentStatus) {
     if (!adminToken) return;
-    const res = await fetch(`/api/admin/orders/${orderId}`, {
-      method: 'PATCH',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-        Authorization: `Bearer ${adminToken}`,
+    const res = await fetchWithTimeout(
+      `/api/admin/orders/${orderId}`,
+      {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ fulfillmentStatus }),
       },
-      body: JSON.stringify({ fulfillmentStatus }),
-    });
-    if (res.ok) {
+      20000
+    ).catch(() => null);
+    if (res?.ok) {
       const data = await res.json().catch(() => ({}));
       if (data.order && auth.currentUser) {
-        void syncOrderToFirestoreAsAdmin(data.order as Order).catch(() => {});
+        void withTimeout(syncOrderToFirestoreAsAdmin(data.order as Order), 10000, 'Order sync').catch(
+          () => {}
+        );
       }
-      fetchOverview(adminToken);
+      void fetchOverview(adminToken);
     }
   }
 
@@ -1715,46 +1971,62 @@ export function AdminDashboard({
       setScannedOrder(updatedOrder);
     }
     if (auth.currentUser) {
-      void syncOrderToFirestoreAsAdmin(updatedOrder).catch(() => {});
+      void withTimeout(syncOrderToFirestoreAsAdmin(updatedOrder), 10000, 'Order sync').catch(
+        () => {}
+      );
     }
     if (adminToken) {
-      fetchOverview(adminToken);
+      void fetchOverview(adminToken);
     }
   }
 
   async function handleQuickStockChange(p: Product, delta: number) {
     if (!adminToken) return;
-    const res = await fetch(`/api/admin/products/${p.id}`, {
-      method: 'PUT',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-        Authorization: `Bearer ${adminToken}`,
-      },
-      body: JSON.stringify({ ...p, stock: Math.max(0, p.stock + delta) }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.status === 401) {
-      setAdminToken(null);
-      return;
-    }
-    if (!res.ok) {
-      setOverviewError(data.error || `Failed to update stock for "${p.title}".`);
-      return;
-    }
-    if (data.product) {
-      const saved = data.product as Product;
-      persistProducts(
-        products.map((item) => (item.id === p.id ? saved : item)),
-        true
+    try {
+      const res = await fetchWithTimeout(
+        `/api/admin/products/${p.id}`,
+        {
+          method: 'PUT',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({ ...p, stock: Math.max(0, p.stock + delta) }),
+        },
+        20000
       );
-      if (auth.currentUser) {
-        const idx = Math.max(0, products.findIndex((item) => item.id === p.id));
-        void saveProductToFirestore(saved, idx).catch(() => {});
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        setAdminToken(null);
+        return;
       }
+      if (!res.ok) {
+        setOverviewError(data.error || `Failed to update stock for "${p.title}".`);
+        return;
+      }
+      if (data.product) {
+        const saved = data.product as Product;
+        persistProducts(
+          products.map((item) => (item.id === p.id ? saved : item)),
+          true
+        );
+        if (auth.currentUser) {
+          const idx = Math.max(0, products.findIndex((item) => item.id === p.id));
+          void withTimeout(saveProductToFirestore(saved, idx), 10000, 'Stock Firestore sync').catch(
+            () => {}
+          );
+        }
+      }
+      void fetchOverview(adminToken, { markLocalChanges: true });
+    } catch (err) {
+      setOverviewError(
+        err instanceof DOMException && err.name === 'AbortError'
+          ? 'Stock update timed out. Please try again.'
+          : `Failed to update stock for "${p.title}".`
+      );
     }
-    fetchOverview(adminToken, { markLocalChanges: true });
   }
 
   async function handleDeleteCategory(id: string) {
@@ -1764,14 +2036,26 @@ export function AdminDashboard({
     const reparentedChildren = categories
       .filter((c) => c.parentId === id)
       .map((c) => ({ ...c, parentId: '' }));
-    const res = await fetch(`/api/admin/categories/${id}`, {
-      method: 'DELETE',
-      credentials: 'same-origin',
-      headers: {
-        'X-Requested-With': 'XMLHttpRequest',
-        Authorization: `Bearer ${adminToken}`,
-      },
-    });
+    let res: Response;
+    try {
+      res = await fetchWithTimeout(
+        `/api/admin/categories/${id}`,
+        {
+          method: 'DELETE',
+          credentials: 'same-origin',
+          headers: {
+            'X-Requested-With': 'XMLHttpRequest',
+            Authorization: `Bearer ${adminToken}`,
+          },
+        },
+        20000
+      );
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw new Error('Delete request timed out. Please try again.');
+      }
+      throw err;
+    }
     const data = await res.json().catch(() => ({}));
     if (res.status === 401) {
       setAdminToken(null);
@@ -1789,20 +2073,24 @@ export function AdminDashboard({
       syncStorefrontMetaCacheFromAdmin(settings, nextList);
     }
     if (auth.currentUser) {
-      await deleteCategoryFromFirestore(id, reparentedChildren).catch((err) => {
+      void withTimeout(
+        deleteCategoryFromFirestore(id, reparentedChildren),
+        10000,
+        'Category Firestore delete'
+      ).catch((err) => {
         console.warn('Firestore category delete sync skipped:', err);
       });
     }
-    await fetchOverview(adminToken, { markLocalChanges: true });
+    void fetchOverview(adminToken, { markLocalChanges: true });
   }
 
   async function handleSyncCategoriesToFirestore() {
     if (!auth.currentUser) {
       await signInWithGoogle();
     }
-    await syncCategoriesToFirestore(categories);
+    await withTimeout(syncCategoriesToFirestore(categories), 15000, 'Category Firestore sync');
     if (adminToken) {
-      await fetchOverview(adminToken);
+      void fetchOverview(adminToken);
     }
   }
 
@@ -1813,16 +2101,20 @@ export function AdminDashboard({
     const previous = categories;
     setCategories(nextCategories);
     try {
-      const res = await fetch('/api/admin/categories/reorder', {
-        method: 'PUT',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-          Authorization: `Bearer ${adminToken}`,
+      const res = await fetchWithTimeout(
+        '/api/admin/categories/reorder',
+        {
+          method: 'PUT',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({ orderedIds: nextCategories.map((c) => c.id) }),
         },
-        body: JSON.stringify({ orderedIds: nextCategories.map((c) => c.id) }),
-      });
+        20000
+      );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.error || 'Failed to save category order.');
@@ -1836,13 +2128,20 @@ export function AdminDashboard({
         syncStorefrontMetaCacheFromAdmin(settings, persistedCategories);
       }
       if (auth.currentUser) {
-        await syncCategoriesToFirestore(persistedCategories).catch((err) => {
+        void withTimeout(
+          syncCategoriesToFirestore(persistedCategories),
+          10000,
+          'Category reorder Firestore sync'
+        ).catch((err) => {
           console.warn('Firestore category reorder sync skipped:', err);
         });
       }
-      await fetchOverview(adminToken, { markLocalChanges: true });
+      void fetchOverview(adminToken, { markLocalChanges: true });
     } catch (err) {
       setCategories(previous);
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw new Error('Save request timed out. Please try again.');
+      }
       throw err;
     }
   }
@@ -1860,76 +2159,91 @@ export function AdminDashboard({
 
     const updatedProductsMap = new Map<string, Product>();
 
-    for (const product of products) {
-      const mainMatches = product.category.trim().toLowerCase() === targetKey;
-      const existingAlso = product.alsoShowIn || [];
-      const alsoMatches = existingAlso.some((c) => c.trim().toLowerCase() === targetKey);
-      const isCurrentlyAssigned = mainMatches || alsoMatches;
-      const shouldBeAssigned = selectedSet.has(product.id);
+    try {
+      for (const product of products) {
+        const mainMatches = product.category.trim().toLowerCase() === targetKey;
+        const existingAlso = product.alsoShowIn || [];
+        const alsoMatches = existingAlso.some((c) => c.trim().toLowerCase() === targetKey);
+        const isCurrentlyAssigned = mainMatches || alsoMatches;
+        const shouldBeAssigned = selectedSet.has(product.id);
 
-      if (shouldBeAssigned === isCurrentlyAssigned) continue;
+        if (shouldBeAssigned === isCurrentlyAssigned) continue;
 
-      let nextMainCategory = product.category;
-      let nextAlsoShowIn = [...existingAlso];
+        let nextMainCategory = product.category;
+        let nextAlsoShowIn = [...existingAlso];
 
-      if (shouldBeAssigned) {
-        if (!mainMatches && !alsoMatches) {
-          nextAlsoShowIn.push(targetName);
-        }
-      } else {
-        nextAlsoShowIn = nextAlsoShowIn.filter((c) => c.trim().toLowerCase() !== targetKey);
-        if (mainMatches) {
-          if (parentCategory) {
-            nextMainCategory = parentCategory.name;
-          } else if (nextAlsoShowIn.length > 0) {
-            nextMainCategory = nextAlsoShowIn[0];
-            nextAlsoShowIn = nextAlsoShowIn.slice(1);
-          } else {
-            nextMainCategory = 'Uncategorized';
+        if (shouldBeAssigned) {
+          if (!mainMatches && !alsoMatches) {
+            nextAlsoShowIn.push(targetName);
+          }
+        } else {
+          nextAlsoShowIn = nextAlsoShowIn.filter((c) => c.trim().toLowerCase() !== targetKey);
+          if (mainMatches) {
+            if (parentCategory) {
+              nextMainCategory = parentCategory.name;
+            } else if (nextAlsoShowIn.length > 0) {
+              nextMainCategory = nextAlsoShowIn[0];
+              nextAlsoShowIn = nextAlsoShowIn.slice(1);
+            } else {
+              nextMainCategory = 'Uncategorized';
+            }
           }
         }
-      }
 
-      const res = await fetch(`/api/admin/products/${product.id}`, {
-        method: 'PUT',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-          Authorization: `Bearer ${adminToken}`,
-        },
-        body: JSON.stringify({
-          category: nextMainCategory,
-          alsoShowIn: nextAlsoShowIn,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || `Failed to update ${product.title}.`);
+        const res = await fetchWithTimeout(
+          `/api/admin/products/${product.id}`,
+          {
+            method: 'PUT',
+            credentials: 'same-origin',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'XMLHttpRequest',
+              Authorization: `Bearer ${adminToken}`,
+            },
+            body: JSON.stringify({
+              category: nextMainCategory,
+              alsoShowIn: nextAlsoShowIn,
+            }),
+          },
+          20000
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error || `Failed to update ${product.title}.`);
+        }
+        if (data.product) {
+          updatedProductsMap.set(product.id, data.product as Product);
+        } else {
+          updatedProductsMap.set(product.id, {
+            ...product,
+            category: nextMainCategory,
+            alsoShowIn: nextAlsoShowIn,
+          });
+        }
       }
-      if (data.product) {
-        updatedProductsMap.set(product.id, data.product as Product);
-      } else {
-        updatedProductsMap.set(product.id, {
-          ...product,
-          category: nextMainCategory,
-          alsoShowIn: nextAlsoShowIn,
-        });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw new Error('Save request timed out. Please try again.');
       }
+      throw err;
     }
 
     if (updatedProductsMap.size > 0) {
       const nextProducts = products.map((p) => updatedProductsMap.get(p.id) || p);
       persistProducts(nextProducts, true);
       if (auth.currentUser) {
-        void Promise.all(
-          Array.from(updatedProductsMap.values()).map((prod) => {
-            const idx = Math.max(0, nextProducts.findIndex((item) => item.id === prod.id));
-            return saveProductToFirestore(prod, idx);
-          })
+        void withTimeout(
+          Promise.all(
+            Array.from(updatedProductsMap.values()).map((prod) => {
+              const idx = Math.max(0, nextProducts.findIndex((item) => item.id === prod.id));
+              return saveProductToFirestore(prod, idx);
+            })
+          ),
+          12000,
+          'Category product assign Firestore sync'
         ).catch(() => {});
       }
-      await fetchOverview(adminToken, { markLocalChanges: true });
+      void fetchOverview(adminToken, { markLocalChanges: true });
     }
   }
 
@@ -1937,54 +2251,78 @@ export function AdminDashboard({
     e.preventDefault();
     if (!adminToken || posItems.length === 0) return;
     setPosMsg('');
-    const res = await fetch('/api/admin/pos-order', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-        Authorization: `Bearer ${adminToken}`,
-      },
-      body: JSON.stringify({
-        customerName: posCustomer || 'Walk-in Customer',
-        customerPhone: posPhone || '01700000000',
-        items: posItems,
-        paymentMethod: posMethod,
-      }),
-    });
-    const data = await res.json();
-    if (res.ok) {
-      if (data.order && auth.currentUser) {
-        void syncOrderToFirestoreAsAdmin(data.order as Order).catch(() => {});
+    try {
+      const res = await fetchWithTimeout(
+        '/api/admin/pos-order',
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({
+            customerName: posCustomer || 'Walk-in Customer',
+            customerPhone: posPhone || '01700000000',
+            items: posItems,
+            paymentMethod: posMethod,
+          }),
+        },
+        20000
+      );
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.order) {
+        if (auth.currentUser) {
+          void withTimeout(
+            syncOrderToFirestoreAsAdmin(data.order as Order),
+            10000,
+            'POS Order sync'
+          ).catch(() => {});
+        }
+        setPosItems([]);
+        setPosCustomer('');
+        setPosPhone('');
+        setPosMsg(`POS Order #${data.order.orderNumber} recorded (৳${data.order.total})`);
+        void fetchOverview(adminToken);
+      } else if (!res.ok) {
+        setPosMsg(data.error || 'Failed to record POS order.');
       }
-      setPosItems([]);
-      setPosCustomer('');
-      setPosPhone('');
-      setPosMsg(`POS Order #${data.order.orderNumber} recorded (৳${data.order.total})`);
-      fetchOverview(adminToken);
+    } catch (err) {
+      setPosMsg(
+        err instanceof DOMException && err.name === 'AbortError'
+          ? 'POS order request timed out. Please try again.'
+          : 'Network error while saving POS order.'
+      );
     }
   }
 
   async function handleAddCoupon(e: React.FormEvent) {
     e.preventDefault();
     if (!adminToken || !newCouponCode.trim()) return;
-    const res = await fetch('/api/admin/coupons', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-        Authorization: `Bearer ${adminToken}`,
+    const res = await fetchWithTimeout(
+      '/api/admin/coupons',
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ code: newCouponCode.trim(), discountPercent: Number(newCouponPct) }),
       },
-      body: JSON.stringify({ code: newCouponCode.trim(), discountPercent: Number(newCouponPct) }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) {
+      20000
+    ).catch(() => null);
+    const data = res ? await res.json().catch(() => ({})) : {};
+    if (res?.ok) {
       if (data.coupon && auth.currentUser) {
-        void saveCouponToFirestore(data.coupon as Coupon).catch(() => {});
+        void withTimeout(saveCouponToFirestore(data.coupon as Coupon), 10000, 'Coupon sync').catch(
+          () => {}
+        );
       }
       setNewCouponCode('');
-      fetchOverview(adminToken);
+      void fetchOverview(adminToken);
     }
   }
 
@@ -1996,79 +2334,114 @@ export function AdminDashboard({
     note?: string;
   }) {
     if (!adminToken) return;
-    const res = await fetch('/api/admin/expenses', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-        Authorization: `Bearer ${adminToken}`,
+    const res = await fetchWithTimeout(
+      '/api/admin/expenses',
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify(payload),
       },
-      body: JSON.stringify(payload),
-    });
+      20000
+    );
     const data = await res.json().catch(() => ({}));
     if (res.ok) {
-      if (data.expense && auth.currentUser) {
-        void saveExpenseToFirestore(data.expense as Expense).catch(() => {});
+      if (data.expense) {
+        setExpenses((prev) => [data.expense as Expense, ...prev]);
+        if (auth.currentUser) {
+          void withTimeout(
+            saveExpenseToFirestore(data.expense as Expense),
+            10000,
+            'Expense sync'
+          ).catch(() => {});
+        }
       }
-      await fetchOverview(adminToken);
+      void fetchOverview(adminToken);
     }
   }
 
   async function handleDeleteExpense(id: string) {
     if (!adminToken) return;
-    const res = await fetch(`/api/admin/expenses/${id}`, {
-      method: 'DELETE',
-      credentials: 'same-origin',
-      headers: {
-        'X-Requested-With': 'XMLHttpRequest',
-        Authorization: `Bearer ${adminToken}`,
+    const res = await fetchWithTimeout(
+      `/api/admin/expenses/${id}`,
+      {
+        method: 'DELETE',
+        credentials: 'same-origin',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          Authorization: `Bearer ${adminToken}`,
+        },
       },
-    });
+      20000
+    );
     if (res.ok) {
+      setExpenses((prev) => prev.filter((item) => item.id !== id));
       if (auth.currentUser) {
-        void deleteExpenseFromFirestore(id).catch(() => {});
+        void withTimeout(deleteExpenseFromFirestore(id), 10000, 'Expense delete sync').catch(
+          () => {}
+        );
       }
-      await fetchOverview(adminToken);
+      void fetchOverview(adminToken);
     }
   }
 
   async function handleToggleReviewVerified(review: ProductReview) {
     if (!adminToken) return;
-    const res = await fetch(`/api/admin/reviews/${review.id}`, {
-      method: 'PATCH',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-        Authorization: `Bearer ${adminToken}`,
+    const res = await fetchWithTimeout(
+      `/api/admin/reviews/${review.id}`,
+      {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ verifiedPurchase: !review.verifiedPurchase }),
       },
-      body: JSON.stringify({ verifiedPurchase: !review.verifiedPurchase }),
-    });
+      20000
+    );
     const data = await res.json().catch(() => ({}));
     if (res.ok) {
-      if (data.review && auth.currentUser) {
-        void saveReviewToFirestore(data.review as ProductReview).catch(() => {});
+      if (data.review) {
+        const updatedReview = data.review as ProductReview;
+        setReviews((prev) => prev.map((r) => (r.id === review.id ? updatedReview : r)));
+        if (auth.currentUser) {
+          void withTimeout(saveReviewToFirestore(updatedReview), 10000, 'Review sync').catch(
+            () => {}
+          );
+        }
       }
-      await fetchOverview(adminToken);
+      void fetchOverview(adminToken);
     }
   }
 
   async function handleDeleteReview(id: string) {
     if (!adminToken) return;
-    const res = await fetch(`/api/admin/reviews/${id}`, {
-      method: 'DELETE',
-      credentials: 'same-origin',
-      headers: {
-        'X-Requested-With': 'XMLHttpRequest',
-        Authorization: `Bearer ${adminToken}`,
+    const res = await fetchWithTimeout(
+      `/api/admin/reviews/${id}`,
+      {
+        method: 'DELETE',
+        credentials: 'same-origin',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          Authorization: `Bearer ${adminToken}`,
+        },
       },
-    });
+      20000
+    );
     if (res.ok) {
+      setReviews((prev) => prev.filter((r) => r.id !== id));
       if (auth.currentUser) {
-        void deleteReviewFromFirestore(id).catch(() => {});
+        void withTimeout(deleteReviewFromFirestore(id), 10000, 'Review delete sync').catch(
+          () => {}
+        );
       }
-      await fetchOverview(adminToken);
+      void fetchOverview(adminToken);
     }
   }
 
@@ -2101,16 +2474,20 @@ export function AdminDashboard({
           popupOfferCode: settings.storefrontConfig?.popupOfferCode ?? '',
         },
       };
-      const res = await fetch('/api/admin/settings', {
-        method: 'PUT',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-          Authorization: `Bearer ${adminToken}`,
+      const res = await fetchWithTimeout(
+        '/api/admin/settings',
+        {
+          method: 'PUT',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify(nextSettings),
         },
-        body: JSON.stringify(nextSettings),
-      });
+        20000
+      );
       const data = await res.json().catch(() => ({}));
       if (res.status === 401) {
         setAdminToken(null);
@@ -2123,7 +2500,11 @@ export function AdminDashboard({
         syncStorefrontMetaCacheFromAdmin(savedSettings, categories);
         if (auth.currentUser) {
           setCloudSyncStatus('syncing');
-          void saveStoreSettingsToFirestore(savedSettings)
+          void withTimeout(
+            saveStoreSettingsToFirestore(savedSettings),
+            12000,
+            'Settings Cloud Sync'
+          )
             .then((cloudSaved) => {
               setSettings(cloudSaved);
               syncStorefrontMetaCacheFromAdmin(cloudSaved, categories);
@@ -2282,7 +2663,11 @@ export function AdminDashboard({
             if (auth.currentUser) {
               setCloudSyncStatus('syncing');
               setCloudSyncError('');
-              void saveStoreSettingsToFirestore(updated)
+              void withTimeout(
+                saveStoreSettingsToFirestore(updated),
+                12000,
+                'Settings Cloud Sync'
+              )
                 .then((cloudSaved) => {
                   setSettings(cloudSaved);
                   syncStorefrontMetaCacheFromAdmin(cloudSaved, categories);
@@ -3731,6 +4116,7 @@ export function AdminDashboard({
                   presetImages={PRESET_PRODUCT_IMAGES}
                   saving={productSaving}
                   onCancel={() => {
+                    setProductSaving(false);
                     setProductEditorOpen(false);
                     setEditingProduct(null);
                     setPrefillProductCategories(null);

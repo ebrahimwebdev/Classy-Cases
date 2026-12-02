@@ -45,6 +45,7 @@ import type { Category, Product, StoreSettings } from '../types';
 import { applyDocumentFavicon } from '../utils/branding';
 import { compressDataUrlToLimit } from '../utils/imageCompress';
 import { saveCachedAdminSettings } from '../services/storeSettingsFirestore';
+import { fetchWithTimeout } from '../utils/asyncTimeout';
 import { AdminHeroVideoSettings } from './AdminHeroVideoSettings';
 import {
   AdminSettingsPanels,
@@ -151,16 +152,20 @@ export function AdminSettings({
       updatedAtMs: Date.now(),
     };
     try {
-      const res = await fetch('/api/admin/settings', {
-        method: 'PUT',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-          Authorization: `Bearer ${adminToken}`,
+      const res = await fetchWithTimeout(
+        '/api/admin/settings',
+        {
+          method: 'PUT',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify(payloadToSave),
         },
-        body: JSON.stringify(payloadToSave),
-      });
+        20000
+      );
       const data = await res.json().catch(() => ({}));
       if (res.status === 401) {
         setErrorBanner('Your admin session expired. Please sign in again.');
@@ -179,8 +184,12 @@ export function AdminSettings({
       applyDocumentFavicon(savedSettings.faviconUrl, savedSettings.storeName);
       setSavedBanner(successMessage);
       setTimeout(() => setSavedBanner(''), 3200);
-    } catch {
-      setErrorBanner('Network error while saving settings');
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setErrorBanner('Save request timed out. Please try again.');
+      } else {
+        setErrorBanner('Network error while saving settings');
+      }
     } finally {
       setSaving(false);
     }

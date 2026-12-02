@@ -560,25 +560,7 @@ export function AdminProductEditor({
     }
   }
 
-  const canSubmit = name.trim().length >= 2 && !saving && processingImages === 0;
-  const hasUnsavedChanges = Boolean(
-    editingProduct
-      ? name.trim() !== editingProduct.title ||
-          mainImage !== (editingProduct.image || presetImages[0]?.url || '') ||
-          fullDescription !== (editingProduct.description || '') ||
-          shortDescription !== (editingProduct.shortDescription || '') ||
-          sku !== (editingProduct.sku || '') ||
-          Number(regularPrice) !==
-            (editingProduct.originalPrice > editingProduct.price
-              ? editingProduct.originalPrice
-              : editingProduct.price) ||
-          Number(onHand) !== editingProduct.stock ||
-          mainCategory !== editingProduct.category ||
-          active !== (editingProduct.active !== false) ||
-          featured !== Boolean(editingProduct.featured) ||
-          JSON.stringify(galleryImages) !== JSON.stringify(editingProduct.galleryImages || [])
-      : name.trim().length > 0 || mainImage !== (presetImages[0]?.url || '')
-  );
+  const isBusy = saving || processingImages > 0;
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5 pb-12">
@@ -597,11 +579,6 @@ export function AdminProductEditor({
             <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
               {editingProduct ? 'Edit Product' : 'Add New Product'}
             </h1>
-            {hasUnsavedChanges && (
-              <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                Unsaved changes
-              </span>
-            )}
           </div>
         </div>
 
@@ -618,9 +595,9 @@ export function AdminProductEditor({
           )}
           <button
             type="submit"
-            disabled={!canSubmit}
+            disabled={isBusy}
             className={`px-4 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
-              canSubmit
+              !isBusy
                 ? 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-xs'
                 : 'bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400 cursor-not-allowed'
             }`}
@@ -1952,11 +1929,9 @@ export function AdminProductEditor({
       {/* Bottom Sticky Save Bar */}
       <div className="sticky bottom-3 z-10 bg-white/95 dark:bg-slate-900/95 backdrop-blur border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-sm">
         <div className="text-xs text-slate-500 dark:text-slate-400">
-          {hasUnsavedChanges
-            ? 'You have unsaved edits. Save to update your live storefront.'
-            : editingProduct
-              ? 'All product changes up to date.'
-              : 'Fill in product details and click Create Product.'}
+          {editingProduct
+            ? 'Save changes to update your live storefront.'
+            : 'Fill in product details and click Create Product.'}
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -1968,9 +1943,9 @@ export function AdminProductEditor({
           </button>
           <button
             type="submit"
-            disabled={!canSubmit}
+            disabled={isBusy}
             className={`px-4 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
-              canSubmit
+              !isBusy
                 ? 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-xs'
                 : 'bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400 cursor-not-allowed'
             }`}

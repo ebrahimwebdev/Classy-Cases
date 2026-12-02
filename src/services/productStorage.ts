@@ -1,4 +1,5 @@
 import type { Product } from '../types';
+import { saveCatalogSnapshotToIdb } from './catalogIdbCache';
 
 export const PRODUCTS_STORAGE_KEY = 'classy_cases_products_v1';
 export const IMAGES_STORAGE_KEY = 'classy_cases_images_v1';
@@ -154,6 +155,8 @@ export function saveStoredCatalog(
     options.markLocalChanges !== undefined
       ? options.markLocalChanges
       : existingMeta.hasLocalChanges;
+
+  void saveCatalogSnapshotToIdb(products, nextHasLocalChanges);
 
   const nextImageMap: Record<string, string> = {};
   const existingImageMap = loadStoredImages();

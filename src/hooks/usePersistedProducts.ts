@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Product } from '../types';
+import { loadCatalogSnapshotFromIdb } from '../services/catalogIdbCache';
 import {
   hasLocalCatalogChanges,
   loadCatalogMeta,
@@ -57,19 +58,43 @@ export function usePersistedProducts(options: UsePersistedProductsOptions = {}) 
   const [hasCachedCatalog, setHasCachedCatalog] = useState<boolean>(
     () => resolveInitialCatalog(activeOnly).hasCached
   );
+  const networkSyncedRef = useRef(false);
 
   useEffect(() => {
-    return subscribeToCatalogStorage(() => {
+    let active = true;
+    const meta = loadCatalogMeta();
+    const bootstrap = readInitialStoreBootstrap();
+    const needsIdbHydration =
+      !hasCachedCatalog ||
+      meta.incompleteImages ||
+      (!bootstrap?.catalogModified && !hasLocalCatalogChanges());
+
+    if (needsIdbHydration) {
+      void loadCatalogSnapshotFromIdb().then((snap) => {
+        if (!active || !snap || snap.products.length === 0) return;
+        if (networkSyncedRef.current && !snap.hasLocalChanges) return;
+        setProductsState(filterActive(snap.products, activeOnly));
+        setHasCachedCatalog(true);
+      });
+    }
+
+    const unsubscribe = subscribeToCatalogStorage(() => {
       const stored = loadStoredProducts();
       if (stored && !(activeOnly && loadCatalogMeta().incompleteImages)) {
         setProductsState(filterActive(stored, activeOnly));
         setHasCachedCatalog(true);
       }
     });
-  }, [activeOnly]);
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [activeOnly, hasCachedCatalog]);
 
   const persistProducts = useCallback(
     (nextProducts: Product[], markLocalChanges = true) => {
+      networkSyncedRef.current = true;
       saveStoredCatalog(nextProducts, { markLocalChanges });
       setProductsState(filterActive(nextProducts, activeOnly));
       setHasCachedCatalog(true);
@@ -85,6 +110,9 @@ export function usePersistedProducts(options: UsePersistedProductsOptions = {}) 
    */
   const syncWithServerCatalog = useCallback(
     (serverProducts: Product[], serverCatalogModified: boolean): Product[] => {
+      if (serverCatalogModified) {
+        networkSyncedRef.current = true;
+      }
       const stored = loadStoredProducts();
       if (!serverCatalogModified && stored && hasLocalCatalogChanges()) {
         const meta = loadCatalogMeta();

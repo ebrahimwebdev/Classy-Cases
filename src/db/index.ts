@@ -31,6 +31,8 @@ export const createPool = () => {
       database: process.env.SQL_DB_NAME,
       max: 10,
       connectionTimeoutMillis: 4000,
+      statement_timeout: 5000,
+      query_timeout: 5000,
     });
 
     global._postgresPool.on('error', (err) => {

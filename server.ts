@@ -1012,11 +1012,47 @@ function saveDatabase(): void {
 
 async function trySqlWrite(label: string, fn: () => Promise<void>): Promise<void> {
   if (!isSqlConfigured()) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
   try {
-    await fn();
+    const writePromise = fn().catch((err) => {
+      if (timedOut) {
+        console.warn(`[SQL] ${label} background write failed:`, err);
+      }
+      throw err;
+    });
+    const timeoutPromise = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        resolve('timeout');
+      }, 4000);
+    });
+    const result = await Promise.race([
+      writePromise.then(() => 'done' as const),
+      timeoutPromise,
+    ]);
+    if (result === 'timeout') {
+      console.warn(
+        `[SQL] ${label} exceeded 4s response window; returning response while SQL completes.`
+      );
+      void writePromise.catch(() => {});
+    }
   } catch (err) {
+    const code =
+      typeof err === 'object' && err && 'code' in err ? String((err as { code?: unknown }).code) : '';
+    const msg = err instanceof Error ? err.message : String(err || '');
     console.warn(`[SQL] ${label} failed; falling back to local disk:`, err);
-    markSqlUnavailable();
+    if (
+      code === 'ECONNREFUSED' ||
+      code === 'ENOTFOUND' ||
+      code === '28P01' ||
+      code === '3D000' ||
+      msg.includes('password authentication')
+    ) {
+      markSqlUnavailable();
+    }
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -4366,14 +4402,7 @@ async function startServer() {
     s.updatedAtMs = Math.max(Date.now(), incomingUpdatedAtMs);
     try {
       saveDatabase();
-      if (isSqlConfigured()) {
-        try {
-          await saveStoreConfigToSql({ settings: s });
-        } catch (sqlErr) {
-          console.warn('[Store] SQL settings save skipped; kept local store:', sqlErr);
-          markSqlUnavailable();
-        }
-      }
+      await trySqlWrite('saveSettings', () => saveStoreConfigToSql({ settings: s }));
       res.json({ settings: s });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save settings' });

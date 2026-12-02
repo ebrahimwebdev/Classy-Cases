@@ -36,6 +36,7 @@ import {
   type HeroVideoSlide,
 } from '../services/heroVideoFirestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { fetchWithTimeout, withTimeout } from '../utils/asyncTimeout';
 
 interface VideoLibraryItem {
   name: string;
@@ -213,10 +214,6 @@ export function AdminHeroVideoSettings({
     () => slides.find((s) => s.id === selectedSlideId) || slides[0] || DEFAULT_HERO_VIDEO_SLIDES[0],
     [slides, selectedSlideId]
   );
-  const hasUnsavedChanges = useMemo(() => {
-    if (!lastSavedSnapshotRef.current) return false;
-    return JSON.stringify({ slides, heroConfig }) !== lastSavedSnapshotRef.current;
-  }, [slides, heroConfig]);
 
   useEffect(() => {
     setPreviewVideoError(false);
@@ -268,10 +265,14 @@ export function AdminHeroVideoSettings({
 
   const loadLibrary = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/hero-videos/library', {
-        credentials: 'same-origin',
-        headers: adminToken ? { Authorization: `Bearer ${adminToken}` } : undefined,
-      });
+      const res = await fetchWithTimeout(
+        '/api/admin/hero-videos/library',
+        {
+          credentials: 'same-origin',
+          headers: adminToken ? { Authorization: `Bearer ${adminToken}` } : undefined,
+        },
+        15000
+      );
       if (res.ok) {
         const data = (await res.json()) as { videos?: VideoLibraryItem[] };
         setLibraryVideos(Array.isArray(data.videos) ? data.videos : []);
@@ -283,16 +284,20 @@ export function AdminHeroVideoSettings({
 
   const persistToBackend = useCallback(
     async (nextSlides: HeroVideoSlide[], nextConfig: HeroPlaybackConfig) => {
-      const res = await fetch('/api/admin/hero-videos/config', {
-        method: 'PUT',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-          Authorization: `Bearer ${adminToken}`,
+      const res = await fetchWithTimeout(
+        '/api/admin/hero-videos/config',
+        {
+          method: 'PUT',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({ slides: nextSlides, config: nextConfig }),
         },
-        body: JSON.stringify({ slides: nextSlides, config: nextConfig }),
-      });
+        18000
+      );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.error || 'Failed to save hero video settings.');
@@ -313,9 +318,9 @@ export function AdminHeroVideoSettings({
     setErrorMsg('');
     try {
       const [remoteSlides, remoteConfig, serverRes] = await Promise.all([
-        fetchAdminHeroSlides().catch(() => []),
-        fetchPublicHeroConfig().catch(() => null),
-        fetch('/api/hero-videos')
+        withTimeout(fetchAdminHeroSlides(), 10000, 'Hero Firestore slides load').catch(() => []),
+        withTimeout(fetchPublicHeroConfig(), 10000, 'Hero Firestore config load').catch(() => null),
+        fetchWithTimeout('/api/hero-videos', {}, 12000)
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null) as Promise<{
           slides?: HeroVideoSlide[];
@@ -427,17 +432,21 @@ export function AdminHeroVideoSettings({
   async function uploadPosterBlob(blob: Blob | null, baseName: string): Promise<string> {
     if (!blob || blob.size <= 0) return '';
     try {
-      const posterRes = await fetch('/api/admin/hero-videos/poster', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': blob.type || 'image/jpeg',
-          'X-Filename': `${baseName.replace(/\.[^.]+$/, '')}-poster.jpg`,
-          'X-Requested-With': 'XMLHttpRequest',
-          Authorization: `Bearer ${adminToken}`,
+      const posterRes = await fetchWithTimeout(
+        '/api/admin/hero-videos/poster',
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': blob.type || 'image/jpeg',
+            'X-Filename': `${baseName.replace(/\.[^.]+$/, '')}-poster.jpg`,
+            'X-Requested-With': 'XMLHttpRequest',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: blob,
         },
-        body: blob,
-      });
+        18000
+      );
       const posterData = await posterRes.json().catch(() => ({}));
       if (posterRes.ok && posterData.url) {
         return String(posterData.url);
@@ -468,6 +477,7 @@ export function AdminHeroVideoSettings({
     }
 
     setSavingFirestore(true);
+    let savedResult: { nextSlides: HeroVideoSlide[]; nextConfig: HeroPlaybackConfig } | null = null;
     try {
       const saved = await persistToBackend(normalizedSlides, targetConfig);
       const nextSlides = Array.isArray(saved.slides) ? saved.slides : normalizedSlides;
@@ -485,25 +495,32 @@ export function AdminHeroVideoSettings({
         slides: nextSlides,
         heroConfig: nextConfig,
       });
+      savedResult = { nextSlides, nextConfig };
+      notifySuccess(successMsg);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setErrorMsg('Save request timed out. Please try again.');
+      } else {
+        setErrorMsg(formatFirestoreUiError(err));
+      }
+    } finally {
+      setSavingFirestore(false);
+    }
 
-      if (user) {
-        try {
-          await seedDefaultHeroSlidesToFirestore(nextSlides, nextConfig);
+    if (savedResult && user) {
+      void withTimeout(
+        seedDefaultHeroSlidesToFirestore(savedResult.nextSlides, savedResult.nextConfig),
+        10000,
+        'Hero Firestore sync'
+      )
+        .then(() => {
           setHasFirestoreDocs(true);
-          notifySuccess(`${successMsg} Synced to Firebase Firestore.`);
-        } catch (fsErr) {
+        })
+        .catch((fsErr) => {
           setErrorMsg(
             `Saved on store server, but Firestore sync failed: ${formatFirestoreUiError(fsErr)}`
           );
-          notifySuccess(successMsg);
-        }
-      } else {
-        notifySuccess(successMsg);
-      }
-    } catch (err) {
-      setErrorMsg(formatFirestoreUiError(err));
-    } finally {
-      setSavingFirestore(false);
+        });
     }
   }
 
@@ -680,11 +697,19 @@ export function AdminHeroVideoSettings({
         notifySuccess('Saved all hero slides to store server.');
         return;
       }
-      await seedDefaultHeroSlidesToFirestore(slides, heroConfig);
+      await withTimeout(
+        seedDefaultHeroSlidesToFirestore(slides, heroConfig),
+        15000,
+        'Hero Firestore sync'
+      );
       setHasFirestoreDocs(true);
       notifySuccess('All hero slides and settings synced to Firebase Firestore.');
     } catch (err) {
-      setErrorMsg(formatFirestoreUiError(err));
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setErrorMsg('Sync request timed out. Please try again.');
+      } else {
+        setErrorMsg(formatFirestoreUiError(err));
+      }
     } finally {
       setSavingFirestore(false);
     }
@@ -736,30 +761,38 @@ export function AdminHeroVideoSettings({
     }
     setHeroConfig(nextConfig);
 
+    const shouldSyncActiveConfig = nextConfig.activeSlideId !== heroConfig.activeSlideId;
     setSavingFirestore(true);
+    let deletedOnBackend = false;
     try {
       await persistToBackend(remaining, nextConfig);
-
-      if (user && hasFirestoreDocs) {
-        try {
-          await deleteHeroVideoSlideFromFirestore(slideId);
-          if (nextConfig.activeSlideId !== heroConfig.activeSlideId) {
-            await saveHeroConfigToFirestore(nextConfig);
-          }
-          notifySuccess('Hero slide deleted and synced to Firebase Firestore.');
-        } catch (fsErr) {
-          setErrorMsg(
-            `Deleted on store server, but Firestore sync failed: ${formatFirestoreUiError(fsErr)}`
-          );
-          notifySuccess('Hero slide deleted.');
-        }
-      } else {
-        notifySuccess('Hero slide deleted.');
-      }
+      deletedOnBackend = true;
+      notifySuccess('Hero slide deleted.');
     } catch (err) {
-      setErrorMsg(formatFirestoreUiError(err));
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setErrorMsg('Delete request timed out. Please try again.');
+      } else {
+        setErrorMsg(formatFirestoreUiError(err));
+      }
     } finally {
       setSavingFirestore(false);
+    }
+
+    if (deletedOnBackend && user && hasFirestoreDocs) {
+      void withTimeout(
+        (async () => {
+          await deleteHeroVideoSlideFromFirestore(slideId);
+          if (shouldSyncActiveConfig) {
+            await saveHeroConfigToFirestore(nextConfig);
+          }
+        })(),
+        10000,
+        'Hero slide Firestore delete'
+      ).catch((fsErr) => {
+        setErrorMsg(
+          `Deleted on store server, but Firestore sync failed: ${formatFirestoreUiError(fsErr)}`
+        );
+      });
     }
   }
 
@@ -773,16 +806,20 @@ export function AdminHeroVideoSettings({
     setErrorMsg('');
     setDeletingVideoUrl(videoUrl);
     try {
-      const res = await fetch('/api/admin/hero-videos/file', {
-        method: 'DELETE',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-          Authorization: `Bearer ${adminToken}`,
+      const res = await fetchWithTimeout(
+        '/api/admin/hero-videos/file',
+        {
+          method: 'DELETE',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({ url: videoUrl }),
         },
-        body: JSON.stringify({ url: videoUrl }),
-      });
+        18000
+      );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.error || 'Failed to delete video.');
@@ -810,7 +847,11 @@ export function AdminHeroVideoSettings({
           setHeroConfig(nextConfig);
           await persistToBackend(nextSlides, nextConfig);
           if (user && hasFirestoreDocs) {
-            await seedDefaultHeroSlidesToFirestore(nextSlides, nextConfig).catch(() => {});
+            void withTimeout(
+              seedDefaultHeroSlidesToFirestore(nextSlides, nextConfig),
+              10000,
+              'Hero video Firestore sync'
+            ).catch(() => {});
           }
         } else {
           const fallbackUploaded = remainingLibrary.find((v) => v.source === 'uploaded');
@@ -836,7 +877,11 @@ export function AdminHeroVideoSettings({
             setHeroConfig(nextConfig);
             await persistToBackend(nextSlides, nextConfig);
             if (user && hasFirestoreDocs) {
-              await seedDefaultHeroSlidesToFirestore(nextSlides, nextConfig).catch(() => {});
+              void withTimeout(
+                seedDefaultHeroSlidesToFirestore(nextSlides, nextConfig),
+                10000,
+                'Hero video Firestore sync'
+              ).catch(() => {});
             }
           } else {
             const cleared = slides.map((s) =>
@@ -855,7 +900,11 @@ export function AdminHeroVideoSettings({
           : 'Uploaded video deleted.'
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete video.');
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setErrorMsg('Delete request timed out. Please try again.');
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to delete video.');
+      }
     } finally {
       setDeletingVideoUrl(null);
     }
@@ -869,6 +918,7 @@ export function AdminHeroVideoSettings({
     }
     setErrorMsg('');
     setSavingFirestore(true);
+    let savedNext: { nextSlides: HeroVideoSlide[]; nextConfig: HeroPlaybackConfig } | null = null;
     try {
       const builtInUrls = Array.from(
         new Set([
@@ -878,18 +928,24 @@ export function AdminHeroVideoSettings({
             .map((s) => s.videoSrc),
         ])
       );
-      for (const url of builtInUrls) {
-        await fetch('/api/admin/hero-videos/file', {
-          method: 'DELETE',
-          credentials: 'same-origin',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'XMLHttpRequest',
-            Authorization: `Bearer ${adminToken}`,
-          },
-          body: JSON.stringify({ url }),
-        }).catch(() => {});
-      }
+      await Promise.all(
+        builtInUrls.map((url) =>
+          fetchWithTimeout(
+            '/api/admin/hero-videos/file',
+            {
+              method: 'DELETE',
+              credentials: 'same-origin',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+                Authorization: `Bearer ${adminToken}`,
+              },
+              body: JSON.stringify({ url }),
+            },
+            12000
+          ).catch(() => {})
+        )
+      );
 
       const nextSlides = customSlides.map((s, idx) => ({ ...s, sortOrder: idx }));
       const nextActiveId = nextSlides.some((s) => s.id === heroConfig.activeSlideId)
@@ -905,15 +961,28 @@ export function AdminHeroVideoSettings({
       setLibraryVideos((prev) => prev.filter((v) => v.source !== 'bundled'));
 
       await persistToBackend(nextSlides, nextConfig);
-      if (user) {
-        await seedDefaultHeroSlidesToFirestore(nextSlides, nextConfig).catch(() => {});
-        setHasFirestoreDocs(true);
-      }
+      savedNext = { nextSlides, nextConfig };
       notifySuccess('Removed all default videos. Storefront will only play your custom hero video.');
     } catch (err) {
-      setErrorMsg(formatFirestoreUiError(err));
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setErrorMsg('Request timed out. Please try again.');
+      } else {
+        setErrorMsg(formatFirestoreUiError(err));
+      }
     } finally {
       setSavingFirestore(false);
+    }
+
+    if (savedNext && user) {
+      void withTimeout(
+        seedDefaultHeroSlidesToFirestore(savedNext.nextSlides, savedNext.nextConfig),
+        10000,
+        'Hero Firestore sync'
+      )
+        .then(() => {
+          setHasFirestoreDocs(true);
+        })
+        .catch(() => {});
     }
   }
 
@@ -1228,11 +1297,6 @@ export function AdminHeroVideoSettings({
                 <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                   Editing: {selectedSlide.label}
                 </h3>
-                {hasUnsavedChanges && (
-                  <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                    Unsaved changes
-                  </span>
-                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
@@ -1611,9 +1675,7 @@ export function AdminHeroVideoSettings({
 
             <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
               <span className="text-xs text-slate-500 dark:text-slate-400">
-                {hasUnsavedChanges
-                  ? 'You have unsaved hero heading or slide edits.'
-                  : 'Hero headings and playback settings are saved.'}
+                Save hero headings, video slides, and playback settings.
               </span>
               <button
                 type="button"

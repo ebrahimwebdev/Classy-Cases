@@ -53,13 +53,16 @@ export default function App() {
   }
 
   useEffect(() => {
-    void testConnection();
+    const connTimer = window.setTimeout(() => {
+      void testConnection();
+    }, 1500);
     function handleRouteChange() {
       setView(isAdminLocation() ? 'admin' : 'storefront');
     }
     window.addEventListener('hashchange', handleRouteChange);
     window.addEventListener('popstate', handleRouteChange);
     return () => {
+      window.clearTimeout(connTimer);
       window.removeEventListener('hashchange', handleRouteChange);
       window.removeEventListener('popstate', handleRouteChange);
     };

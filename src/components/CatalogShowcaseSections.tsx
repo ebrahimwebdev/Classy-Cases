@@ -96,10 +96,11 @@ export function BestsellingShowcaseSection({
       </div>
 
       <MobileHorizontalTrack className={showcaseGridClass}>
-        {bestsellingProducts.map((product) => (
+        {bestsellingProducts.map((product, idx) => (
           <PhoneCaseCard
             key={`best-${product.id}`}
             product={product}
+            priority={idx < 5}
             isWishlisted={wishlist.includes(product.id)}
             className={MOBILE_SLIDE_CARD_CLASS}
             onSelectProduct={onSelectProduct}
@@ -244,10 +245,11 @@ export function PhoneCasesShowcaseSection({
       ) : (
         <>
           <MobileHorizontalTrack className={showcaseGridClass}>
-            {phoneCaseProducts.map((product) => (
+            {phoneCaseProducts.map((product, idx) => (
               <PhoneCaseCard
                 key={`cases-${product.id}`}
                 product={product}
+                priority={idx < 5}
                 isWishlisted={wishlist.includes(product.id)}
                 className={MOBILE_SLIDE_CARD_CLASS}
                 onSelectProduct={onSelectProduct}
@@ -468,10 +470,11 @@ export function ProtectorsShowcaseSection({
           <div className="relative">
             {/* Mobile horizontal swipe track */}
             <MobileHorizontalTrack className="sm:hidden">
-              {matchingProducts.map((product) => (
+              {matchingProducts.map((product, idx) => (
                 <PhoneCaseCard
                   key={`protectors-mobile-${product.id}`}
                   product={product}
+                  priority={idx < 5}
                   isWishlisted={wishlist.includes(product.id)}
                   className={MOBILE_SLIDE_CARD_CLASS}
                   onSelectProduct={onSelectProduct}
@@ -484,10 +487,11 @@ export function ProtectorsShowcaseSection({
 
             {/* Desktop product grid row */}
             <div className={`hidden ${showcaseGridClass}`}>
-              {desktopPageProducts.map((product) => (
+              {desktopPageProducts.map((product, idx) => (
                 <PhoneCaseCard
                   key={`protectors-${product.id}`}
                   product={product}
+                  priority={idx < 5}
                   isWishlisted={wishlist.includes(product.id)}
                   onSelectProduct={onSelectProduct}
                   onQuickView={onQuickView}

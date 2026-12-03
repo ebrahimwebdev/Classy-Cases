@@ -298,7 +298,7 @@ export function AdminInventoryCatalogViews({
     setCatSeoDescription('');
     setCatImage('');
     setCatActive(true);
-    setCatFeatured(false);
+    setCatFeatured(true);
     setCatShippingClass('No class');
     setAddingShippingClass(false);
     setNewShippingClassInput('');
@@ -1805,7 +1805,7 @@ export function AdminInventoryCatalogViews({
                             aria-checked={catFeatured}
                             onClick={() => setCatFeatured((prev) => !prev)}
                             className={`w-10 h-5.5 rounded-full transition-colors p-0.5 cursor-pointer ${
-                              catFeatured ? 'bg-[#5B68EB]' : 'bg-indigo-100 dark:bg-indigo-500/20'
+                              catFeatured ? 'bg-[#5B68EB]' : 'bg-slate-200 dark:bg-slate-700'
                             }`}
                           >
                             <span

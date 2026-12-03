@@ -187,82 +187,80 @@ export function HeroBanner({
     async (forceSelectActiveId = false) => {
       let currentServerSlides: HeroVideoSlide[] = [];
       let currentServerConfig: HeroPlaybackConfig | null = null;
+      let serverRequestOk = false;
       const cachedHero = loadCachedHeroState();
-      let appliedRemote = false;
 
-      const serverTask = (async () => {
-        try {
-          const serverRes = (await fetchWithTimeout('/api/hero-videos', { cache: 'no-store' }, 5000)
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null)) as {
-            slides?: HeroVideoSlide[];
-            config?: HeroPlaybackConfig | null;
-          } | null;
+      try {
+        const serverRes = (await fetchWithTimeout('/api/hero-videos', { cache: 'no-store' }, 5000)
+          .then((r) => {
+            if (r.ok) serverRequestOk = true;
+            return r.ok ? r.json() : null;
+          })
+          .catch(() => null)) as {
+          slides?: HeroVideoSlide[];
+          config?: HeroPlaybackConfig | null;
+        } | null;
 
-          currentServerSlides = Array.isArray(serverRes?.slides)
-            ? serverRes.slides.filter((s) => s.active !== false)
-            : [];
-          currentServerConfig = serverRes?.config || null;
+        currentServerSlides = Array.isArray(serverRes?.slides)
+          ? serverRes.slides.filter((s) => s.active !== false)
+          : [];
+        currentServerConfig = serverRes?.config || null;
 
-          if (appliedRemote) return;
-          const immediate = resolveLatestHeroState({
-            serverSlides: currentServerSlides,
-            serverConfig: currentServerConfig,
-            remoteSlides: [],
-            remoteConfig: null,
-            cached: cachedHero,
-          });
-          applyResolvedHero(
-            immediate.slides,
-            immediate.config,
-            forceSelectActiveId,
-            immediate.source !== 'default'
-          );
-        } catch {
-          setHeroReady((ready) => {
-            if (!ready) {
-              setSlides(cachedHero?.slides || DEFAULT_HERO_VIDEO_SLIDES);
-            }
-            return true;
-          });
-        }
-      })();
-
-      const firestoreTask = (async () => {
-        try {
-          const remoteResult = await withTimeout(
-            Promise.all([
-              fetchPublicHeroSlides().catch(() => [] as HeroVideoSlide[]),
-              fetchPublicHeroConfig().catch(() => null as HeroPlaybackConfig | null),
-            ]),
-            6000,
-            'Hero Firestore fetch'
-          );
-          const [remoteSlides, remoteConfig] = remoteResult;
-          if (remoteSlides.length === 0 && !remoteConfig) return;
-
-          await Promise.race([
-            serverTask,
-            new Promise<void>((resolve) => window.setTimeout(resolve, 250)),
-          ]);
-
-          const resolved = resolveLatestHeroState({
-            serverSlides: currentServerSlides,
-            serverConfig: currentServerConfig,
-            remoteSlides,
-            remoteConfig,
-            cached: cachedHero,
-          });
-          if (resolved.source === 'firestore') {
-            appliedRemote = true;
-            applyResolvedHero(resolved.slides, resolved.config, forceSelectActiveId, true);
+        const immediate = resolveLatestHeroState({
+          serverSlides: currentServerSlides,
+          serverConfig: currentServerConfig,
+          remoteSlides: [],
+          remoteConfig: null,
+          cached: cachedHero,
+        });
+        applyResolvedHero(
+          immediate.slides,
+          immediate.config,
+          forceSelectActiveId,
+          immediate.source !== 'default'
+        );
+      } catch {
+        setHeroReady((ready) => {
+          if (!ready) {
+            setSlides(cachedHero?.slides || DEFAULT_HERO_VIDEO_SLIDES);
           }
-        } catch {
-          // Non-fatal: server hero state already rendered
-        }
-      })();
+          return true;
+        });
+      }
 
-      await Promise.allSettled([serverTask, firestoreTask]);
+      if (
+        serverRequestOk &&
+        currentServerSlides.length > 0 &&
+        Boolean(currentServerConfig?.updatedAtMs)
+      ) {
+        return;
+      }
+
+      try {
+        const remoteResult = await withTimeout(
+          Promise.all([
+            fetchPublicHeroSlides().catch(() => [] as HeroVideoSlide[]),
+            fetchPublicHeroConfig().catch(() => null as HeroPlaybackConfig | null),
+          ]),
+          6000,
+          'Hero Firestore fetch'
+        );
+        const [remoteSlides, remoteConfig] = remoteResult;
+        if (remoteSlides.length === 0 && !remoteConfig) return;
+
+        const resolved = resolveLatestHeroState({
+          serverSlides: currentServerSlides,
+          serverConfig: currentServerConfig,
+          remoteSlides,
+          remoteConfig,
+          cached: cachedHero,
+        });
+        if (resolved.source === 'firestore') {
+          applyResolvedHero(resolved.slides, resolved.config, forceSelectActiveId, true);
+        }
+      } catch {
+        // Non-fatal: server/cached hero state already rendered
+      }
     },
     [applyResolvedHero]
   );

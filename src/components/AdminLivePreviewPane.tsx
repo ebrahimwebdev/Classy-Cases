@@ -511,14 +511,19 @@ export function AdminLivePreviewPane({
                 </span>
               </div>
               <div className="flex items-center gap-1.5">
-                {hc.showTrackOrderIcon && <Package className="w-3 h-3" />}
-                {hc.showWishlistIcon && <Heart className="w-3 h-3" />}
-                {hc.showAccountIcon !== false && <User className="w-3 h-3" />}
-                {hc.showCartIcon && <ShoppingBag className="w-3 h-3" />}
+                {(hc.mobileShowOffersIcon ?? hc.showOffersIcon) && <Gift className="w-3 h-3" />}
+                {(hc.mobileShowTrackOrderIcon ?? hc.showTrackOrderIcon) && (
+                  <Package className="w-3 h-3" />
+                )}
+                {(hc.mobileShowWishlistIcon ?? hc.showWishlistIcon) && <Heart className="w-3 h-3" />}
+                {(hc.mobileShowAccountIcon ?? (hc.showAccountIcon !== false)) && (
+                  <User className="w-3 h-3" />
+                )}
+                {(hc.mobileShowCartIcon ?? hc.showCartIcon) && <ShoppingBag className="w-3 h-3" />}
               </div>
             </div>
 
-            {hc.showSearchIcon && (
+            {(hc.mobileShowSearchIcon ?? hc.showSearchIcon) && (
               <div className="px-3 py-1.5 border-b border-slate-100">
                 <div className="bg-slate-100 rounded-md px-2 py-1 flex items-center gap-1 text-[8px] text-slate-400">
                   <Search className="w-2.5 h-2.5" />

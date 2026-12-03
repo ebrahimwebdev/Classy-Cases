@@ -163,6 +163,29 @@ export function StorefrontHeader({
   const hasCenterSearchBar = isOneRow || isTwoRow;
   const showTopBar = headerConfig.topBarEnabled && validTopBarMessages.length > 0;
 
+  const pcSearch = headerConfig.showSearchIcon;
+  const mobSearch = headerConfig.mobileShowSearchIcon ?? headerConfig.showSearchIcon;
+  const pcTrackOrder = headerConfig.showTrackOrderIcon;
+  const mobTrackOrder =
+    headerConfig.mobileShowTrackOrderIcon ?? headerConfig.showTrackOrderIcon;
+  const pcWishlist = headerConfig.showWishlistIcon;
+  const mobWishlist = headerConfig.mobileShowWishlistIcon ?? headerConfig.showWishlistIcon;
+  const pcCart = headerConfig.showCartIcon;
+  const mobCart = headerConfig.mobileShowCartIcon ?? headerConfig.showCartIcon;
+  const pcOffers = headerConfig.showOffersIcon;
+  const mobOffers = headerConfig.mobileShowOffersIcon ?? headerConfig.showOffersIcon;
+  const pcAccount = headerConfig.showAccountIcon !== false;
+  const mobAccount =
+    headerConfig.mobileShowAccountIcon !== undefined
+      ? headerConfig.mobileShowAccountIcon
+      : pcAccount;
+
+  function responsiveIconClass(pcVisible: boolean, mobVisible: boolean): string {
+    if (pcVisible && mobVisible) return 'inline-flex';
+    if (pcVisible) return 'hidden md:inline-flex';
+    return 'inline-flex md:hidden';
+  }
+
   const headerTextColor = isOverlayActive ? '#FFFFFF' : headerConfig.headerTextColor;
   const headerBgStyle = isOverlayActive
     ? 'linear-gradient(180deg, rgba(20,6,8,0.68) 0%, rgba(20,6,8,0.28) 70%, rgba(20,6,8,0) 100%)'
@@ -274,7 +297,7 @@ export function StorefrontHeader({
           </div>
 
           {/* Center: Big Search Bar for One-Row & Two-Row styles */}
-          {hasCenterSearchBar && headerConfig.showSearchIcon && (
+          {hasCenterSearchBar && pcSearch && (
             <div className="hidden md:block flex-1 max-w-xl">
               <StorefrontSearchBar
                 value={searchQuery}
@@ -290,7 +313,7 @@ export function StorefrontHeader({
 
           {/* Right: Utility Action Icons */}
           <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0">
-            {!hasCenterSearchBar && headerConfig.showSearchIcon && (
+            {!hasCenterSearchBar && pcSearch && (
               <button
                 type="button"
                 onClick={() => setClassicSearchOpen((v) => !v)}
@@ -307,13 +330,16 @@ export function StorefrontHeader({
               </button>
             )}
 
-            {headerConfig.showOffersIcon && (
+            {(pcOffers || mobOffers) && (
               <button
                 type="button"
                 onClick={onOpenOffers}
                 title="Offers & Deals"
                 aria-label="Offers & Deals"
-                className="w-8 h-8 sm:w-9 sm:h-9 lg:w-auto lg:px-2.5 rounded-lg hover:bg-black/5 transition-colors inline-flex items-center justify-center gap-1.5 text-[13px] font-medium cursor-pointer"
+                className={`w-8 h-8 sm:w-9 sm:h-9 lg:w-auto lg:px-2.5 rounded-lg hover:bg-black/5 transition-colors ${responsiveIconClass(
+                  pcOffers,
+                  mobOffers
+                )} items-center justify-center gap-1.5 text-[13px] font-medium cursor-pointer`}
                 style={{ color: headerTextColor }}
               >
                 <Gift className="w-[20px] h-[20px] stroke-[1.8] shrink-0" />
@@ -321,12 +347,15 @@ export function StorefrontHeader({
               </button>
             )}
 
-            {headerConfig.showTrackOrderIcon && (
+            {(pcTrackOrder || mobTrackOrder) && (
               <button
                 type="button"
                 onClick={onOpenMyOrders}
                 title={headerConfig.myOrdersLabel || 'Track order'}
-                className={`w-8 h-8 sm:w-9 sm:h-9 lg:w-auto lg:px-2.5 rounded-lg transition-colors relative inline-flex items-center justify-center gap-1.5 text-[13px] font-medium cursor-pointer ${
+                className={`w-8 h-8 sm:w-9 sm:h-9 lg:w-auto lg:px-2.5 rounded-lg transition-colors relative ${responsiveIconClass(
+                  pcTrackOrder,
+                  mobTrackOrder
+                )} items-center justify-center gap-1.5 text-[13px] font-medium cursor-pointer ${
                   myOrdersOpen ? 'bg-[#650108] text-[#F2E8D2]' : 'hover:bg-black/5'
                 }`}
                 style={myOrdersOpen ? undefined : { color: headerTextColor }}
@@ -340,12 +369,15 @@ export function StorefrontHeader({
               </button>
             )}
 
-            {headerConfig.showWishlistIcon && (
+            {(pcWishlist || mobWishlist) && (
               <button
                 type="button"
                 onClick={onOpenWishlist}
                 title="Wishlist"
-                className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg hover:bg-black/5 transition-colors relative inline-flex items-center justify-center cursor-pointer"
+                className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg hover:bg-black/5 transition-colors relative ${responsiveIconClass(
+                  pcWishlist,
+                  mobWishlist
+                )} items-center justify-center cursor-pointer`}
                 style={{ color: headerTextColor }}
                 aria-label="Open Wishlist"
               >
@@ -362,12 +394,15 @@ export function StorefrontHeader({
               </button>
             )}
 
-            {headerConfig.showAccountIcon !== false && onOpenAccount && (
+            {(pcAccount || mobAccount) && onOpenAccount && (
               <button
                 type="button"
                 onClick={onOpenAccount}
                 title={customerUser ? 'My Account & Profile' : 'Sign in'}
-                className="w-8 h-8 sm:w-9 sm:h-9 lg:w-auto lg:px-2.5 rounded-lg hover:bg-black/5 transition-colors relative inline-flex items-center justify-center gap-1.5 text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                className={`w-8 h-8 sm:w-9 sm:h-9 lg:w-auto lg:px-2.5 rounded-lg hover:bg-black/5 transition-colors relative ${responsiveIconClass(
+                  pcAccount,
+                  mobAccount
+                )} items-center justify-center gap-1.5 text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer`}
                 style={{ color: headerTextColor }}
                 aria-label={customerUser ? 'Open Account Profile' : 'Sign in or Register'}
               >
@@ -393,12 +428,15 @@ export function StorefrontHeader({
               </button>
             )}
 
-            {headerConfig.showCartIcon && (
+            {(pcCart || mobCart) && (
               <button
                 type="button"
                 onClick={onOpenCart}
                 title="Cart"
-                className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg hover:bg-black/5 transition-colors relative inline-flex items-center justify-center cursor-pointer"
+                className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg hover:bg-black/5 transition-colors relative ${responsiveIconClass(
+                  pcCart,
+                  mobCart
+                )} items-center justify-center cursor-pointer`}
                 style={{ color: headerTextColor }}
                 aria-label="Open cart"
               >
@@ -414,7 +452,7 @@ export function StorefrontHeader({
         </div>
 
         {/* Classic / Overlay expandable desktop search */}
-        {!hasCenterSearchBar && classicSearchOpen && headerConfig.showSearchIcon && (
+        {!hasCenterSearchBar && classicSearchOpen && pcSearch && (
           <div
             className="hidden md:block border-t border-black/10 px-4 sm:px-8 py-2.5"
             style={{ backgroundColor: headerConfig.headerBgColor, color: headerConfig.headerTextColor }}
@@ -527,7 +565,7 @@ export function StorefrontHeader({
       )}
 
       {/* Mobile Search Row */}
-      {headerConfig.showSearchIcon && (
+      {mobSearch && (
         <div
           className={`md:hidden px-4 pt-2.5 pb-3 ${
             isOverlayActive ? 'bg-black/25 backdrop-blur-xs' : 'border-b border-[#E6D9BE]'

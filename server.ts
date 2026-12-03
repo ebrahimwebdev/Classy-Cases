@@ -4,6 +4,7 @@ import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import type {
   AdminCustomerRecord,
   Category,
@@ -2068,27 +2069,61 @@ async function startServer() {
   }
 
   function buildPublicStorefrontBootstrap() {
-    return {
+    const activeCategories = db.categories.filter((c) => c.active !== false);
+    const activeProducts = db.products.filter((p) => p.active !== false);
+    const payload = {
       settings: sanitizeSettingsForPublic(db.settings),
-      categories: db.categories.filter((c) => c.active !== false),
-      products: db.products.filter((p) => p.active !== false),
+      categories: activeCategories,
+      products: activeProducts,
       catalogModified: Boolean(db.catalogModified),
-      categoriesModified: Boolean(db.categoriesModified) || !areCategoriesAtFactoryDefault(db.categories),
+      categoriesModified:
+        Boolean(db.categoriesModified) || !areCategoriesAtFactoryDefault(db.categories),
       heroVideos: buildPublicHeroVideosPayload(),
       reviews: buildPublicReviewsPayload(),
     };
+    if (JSON.stringify(payload).length > 2_000_000) {
+      return {
+        ...payload,
+        products: activeProducts.map((p) =>
+          Array.isArray(p.galleryImages) && p.galleryImages.some((img) => img.startsWith('data:'))
+            ? {
+                ...p,
+                galleryImages: p.galleryImages.filter((img) => !img.startsWith('data:')),
+              }
+            : p
+        ),
+      };
+    }
+    return payload;
   }
 
   // Public Storefront APIs
-  app.get('/api/storefront', (_req, res) => {
+  app.get('/api/storefront', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json({
+    const payload = {
       settings: sanitizeSettingsForPublic(db.settings),
       categories: db.categories.filter((c) => c.active !== false),
       products: db.products.filter((p) => p.active !== false),
       catalogModified: Boolean(db.catalogModified),
-      categoriesModified: Boolean(db.categoriesModified) || !areCategoriesAtFactoryDefault(db.categories),
-    });
+      categoriesModified:
+        Boolean(db.categoriesModified) || !areCategoriesAtFactoryDefault(db.categories),
+    };
+    const acceptEncoding = typeof req.headers['accept-encoding'] === 'string' ? req.headers['accept-encoding'] : '';
+    if (acceptEncoding.includes('gzip')) {
+      const jsonStr = JSON.stringify(payload);
+      zlib.gzip(Buffer.from(jsonStr, 'utf8'), (err, compressed) => {
+        if (err || !compressed) {
+          res.type('application/json').send(jsonStr);
+          return;
+        }
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.send(compressed);
+      });
+      return;
+    }
+    res.json(payload);
   });
 
   app.get('/api/hero-videos', (_req, res) => {

@@ -38,6 +38,12 @@ export const DEFAULT_HEADER_CONFIG: HeaderConfigSettings = {
   showCartIcon: true,
   showOffersIcon: true,
   showAccountIcon: true,
+  mobileShowSearchIcon: true,
+  mobileShowTrackOrderIcon: true,
+  mobileShowWishlistIcon: true,
+  mobileShowCartIcon: true,
+  mobileShowOffersIcon: true,
+  mobileShowAccountIcon: true,
   mobileBottomBarStyle: 'classic',
   mobileBottomBarItems: DEFAULT_MOBILE_BOTTOM_BAR_ITEMS.map((item) => ({ ...item })),
   menuCategoryMode: 'all',
@@ -393,43 +399,68 @@ export function mergeHeaderConfig(
         }))
     : DEFAULT_HEADER_CONFIG.navLinks;
 
+  const showSearchIcon =
+    src.showSearchIcon !== undefined
+      ? Boolean(src.showSearchIcon)
+      : src.showSearchBar !== undefined
+        ? Boolean(src.showSearchBar)
+        : DEFAULT_HEADER_CONFIG.showSearchIcon;
+  const showTrackOrderIcon =
+    src.showTrackOrderIcon !== undefined
+      ? Boolean(src.showTrackOrderIcon)
+      : src.showMyOrdersButton !== undefined
+        ? Boolean(src.showMyOrdersButton)
+        : DEFAULT_HEADER_CONFIG.showTrackOrderIcon;
+  const showWishlistIcon =
+    src.showWishlistIcon !== undefined
+      ? Boolean(src.showWishlistIcon)
+      : src.showFavoritesButton !== undefined
+        ? Boolean(src.showFavoritesButton)
+        : DEFAULT_HEADER_CONFIG.showWishlistIcon;
+  const showCartIcon =
+    src.showCartIcon !== undefined
+      ? Boolean(src.showCartIcon)
+      : src.showCartButton !== undefined
+        ? Boolean(src.showCartButton)
+        : DEFAULT_HEADER_CONFIG.showCartIcon;
+  const showOffersIcon =
+    src.showOffersIcon !== undefined
+      ? Boolean(src.showOffersIcon)
+      : DEFAULT_HEADER_CONFIG.showOffersIcon;
+  const showAccountIcon =
+    src.showAccountIcon !== undefined
+      ? Boolean(src.showAccountIcon)
+      : DEFAULT_HEADER_CONFIG.showAccountIcon;
+
   return {
     headerStyle,
     categoryPicturesInBar: Boolean(src.categoryPicturesInBar),
     whatsappInCategoryBar: Boolean(src.whatsappInCategoryBar),
     whatsappUrl: sanitizeWhatsAppInput(src.whatsappUrl),
-    showSearchIcon:
-      src.showSearchIcon !== undefined
-        ? Boolean(src.showSearchIcon)
-        : src.showSearchBar !== undefined
-          ? Boolean(src.showSearchBar)
-          : DEFAULT_HEADER_CONFIG.showSearchIcon,
-    showTrackOrderIcon:
-      src.showTrackOrderIcon !== undefined
-        ? Boolean(src.showTrackOrderIcon)
-        : src.showMyOrdersButton !== undefined
-          ? Boolean(src.showMyOrdersButton)
-          : DEFAULT_HEADER_CONFIG.showTrackOrderIcon,
-    showWishlistIcon:
-      src.showWishlistIcon !== undefined
-        ? Boolean(src.showWishlistIcon)
-        : src.showFavoritesButton !== undefined
-          ? Boolean(src.showFavoritesButton)
-          : DEFAULT_HEADER_CONFIG.showWishlistIcon,
-    showCartIcon:
-      src.showCartIcon !== undefined
-        ? Boolean(src.showCartIcon)
-        : src.showCartButton !== undefined
-          ? Boolean(src.showCartButton)
-          : DEFAULT_HEADER_CONFIG.showCartIcon,
-    showOffersIcon:
-      src.showOffersIcon !== undefined
-        ? Boolean(src.showOffersIcon)
-        : DEFAULT_HEADER_CONFIG.showOffersIcon,
-    showAccountIcon:
-      src.showAccountIcon !== undefined
-        ? Boolean(src.showAccountIcon)
-        : DEFAULT_HEADER_CONFIG.showAccountIcon,
+    showSearchIcon,
+    showTrackOrderIcon,
+    showWishlistIcon,
+    showCartIcon,
+    showOffersIcon,
+    showAccountIcon,
+    mobileShowSearchIcon:
+      src.mobileShowSearchIcon !== undefined ? Boolean(src.mobileShowSearchIcon) : showSearchIcon,
+    mobileShowTrackOrderIcon:
+      src.mobileShowTrackOrderIcon !== undefined
+        ? Boolean(src.mobileShowTrackOrderIcon)
+        : showTrackOrderIcon,
+    mobileShowWishlistIcon:
+      src.mobileShowWishlistIcon !== undefined
+        ? Boolean(src.mobileShowWishlistIcon)
+        : showWishlistIcon,
+    mobileShowCartIcon:
+      src.mobileShowCartIcon !== undefined ? Boolean(src.mobileShowCartIcon) : showCartIcon,
+    mobileShowOffersIcon:
+      src.mobileShowOffersIcon !== undefined ? Boolean(src.mobileShowOffersIcon) : showOffersIcon,
+    mobileShowAccountIcon:
+      src.mobileShowAccountIcon !== undefined
+        ? Boolean(src.mobileShowAccountIcon)
+        : showAccountIcon,
     mobileBottomBarStyle,
     mobileBottomBarItems,
     menuCategoryMode,

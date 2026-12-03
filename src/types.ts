@@ -398,6 +398,12 @@ export interface HeaderConfigSettings {
   showCartIcon: boolean;
   showOffersIcon: boolean;
   showAccountIcon?: boolean;
+  mobileShowSearchIcon?: boolean;
+  mobileShowTrackOrderIcon?: boolean;
+  mobileShowWishlistIcon?: boolean;
+  mobileShowCartIcon?: boolean;
+  mobileShowOffersIcon?: boolean;
+  mobileShowAccountIcon?: boolean;
   mobileBottomBarStyle: MobileBottomBarStyleType;
   mobileBottomBarItems: MobileBottomBarItem[];
   menuCategoryMode: MenuCategoryMode;

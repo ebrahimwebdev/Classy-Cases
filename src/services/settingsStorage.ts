@@ -186,18 +186,28 @@ export function saveStoredCategories(
     options.markLocalChanges !== undefined
       ? options.markLocalChanges
       : existingMeta.hasLocalChanges;
+  const metaJson = JSON.stringify({
+    hasLocalChanges: nextHasLocalChanges,
+    updatedAt: new Date().toISOString(),
+  });
   try {
     window.localStorage.setItem(ADMIN_CATEGORIES_STORAGE_KEY, JSON.stringify(categories));
-    window.localStorage.setItem(
-      ADMIN_CATEGORIES_META_KEY,
-      JSON.stringify({
-        hasLocalChanges: nextHasLocalChanges,
-        updatedAt: new Date().toISOString(),
-      })
-    );
+    window.localStorage.setItem(ADMIN_CATEGORIES_META_KEY, metaJson);
     return true;
   } catch {
-    return false;
+    try {
+      const compactCategories = categories.map((cat) =>
+        cat.image && cat.image.startsWith('data:') ? { ...cat, image: '' } : cat
+      );
+      window.localStorage.setItem(
+        ADMIN_CATEGORIES_STORAGE_KEY,
+        JSON.stringify(compactCategories)
+      );
+      window.localStorage.setItem(ADMIN_CATEGORIES_META_KEY, metaJson);
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
 

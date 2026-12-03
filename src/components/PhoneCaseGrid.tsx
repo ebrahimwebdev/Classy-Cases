@@ -178,7 +178,7 @@ export function PhoneCaseGrid({
   const sliderDesktopCols = SLIDER_DESKTOP_GRID_CLASSES[desktopColumns];
   const fullGridCols = FULL_GRID_CLASSES[desktopColumns];
 
-  if (loading) {
+  if (loading && products.length === 0) {
     return (
       <div
         className={

@@ -150,7 +150,30 @@ function saveCachedStorefrontMeta(
       JSON.stringify({ settings, categories })
     );
   } catch {
-    // ignore storage quota errors
+    try {
+      const compactCategories = categories.map((c) =>
+        c.image && c.image.startsWith('data:') ? { ...c, image: '' } : c
+      );
+      const compactSettings = settings
+        ? {
+            ...settings,
+            logoUrl:
+              typeof settings.logoUrl === 'string' && settings.logoUrl.startsWith('data:')
+                ? ''
+                : settings.logoUrl,
+            faviconUrl:
+              typeof settings.faviconUrl === 'string' && settings.faviconUrl.startsWith('data:')
+                ? ''
+                : settings.faviconUrl,
+          }
+        : null;
+      window.localStorage.setItem(
+        STOREFRONT_META_CACHE_KEY,
+        JSON.stringify({ settings: compactSettings, categories: compactCategories })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
   }
 }
 
@@ -343,6 +366,12 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
     Boolean(initialResolvedSettings || (initialBootstrap?.products && initialBootstrap.products.length > 0))
   );
 
+  useEffect(() => {
+    if (hasCachedCatalog && loading) {
+      setLoading(false);
+    }
+  }, [hasCachedCatalog, loading]);
+
   const [selectedCategory, setSelectedCategory] = useState<string>(() => {
     if (initialRoute.view === 'shop') {
       return findCategoryNameByKey(initialResolvedCategories, initialRoute.categoryKey) || 'All';
@@ -453,176 +482,165 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
     let serverCatalogModified = false;
     let serverCategoriesModified = false;
     let serverIsDefault = true;
-    let appliedRemoteSettings = false;
-    let appliedRemoteCategories = false;
-    let appliedRemoteProducts = false;
+    let serverRequestOk = false;
 
-    const serverTask = (async () => {
-      try {
-        const apiRes = await fetchWithTimeout('/api/storefront', { cache: 'no-store' }, 5000);
-        const data = apiRes.ok ? await apiRes.json().catch(() => ({})) : {};
+    try {
+      const apiRes = await fetchWithTimeout('/api/storefront', { cache: 'no-store' }, 8000);
+      const data = apiRes.ok ? await apiRes.json().catch(() => ({})) : {};
+      serverRequestOk = apiRes.ok;
 
-        const serverSettings: PublicStoreSettings | null = data?.settings || null;
-        const serverCategories: Category[] = Array.isArray(data?.categories)
-          ? data.categories
-          : [];
-        const serverProducts: Product[] = Array.isArray(data?.products) ? data.products : [];
-        serverCatalogModified = Boolean(data?.catalogModified);
+      const serverSettings: PublicStoreSettings | null = data?.settings || null;
+      const serverCategories: Category[] = Array.isArray(data?.categories)
+        ? data.categories
+        : [];
+      const serverProducts: Product[] = Array.isArray(data?.products) ? data.products : [];
+      serverCatalogModified = Boolean(data?.catalogModified);
 
-        serverIsDefault =
-          !serverSettings ||
-          (!serverSettings.updatedAtMs &&
-            serverSettings.storeName === 'Classy Cases' &&
-            !serverSettings.logoUrl &&
-            !serverSettings.faviconUrl &&
-            serverSettings.email === 'mdebrahim.contact@gmail.com');
+      serverIsDefault =
+        !serverSettings ||
+        (!serverSettings.updatedAtMs &&
+          serverSettings.storeName === 'Classy Cases' &&
+          !serverSettings.logoUrl &&
+          !serverSettings.faviconUrl &&
+          serverSettings.email === 'mdebrahim.contact@gmail.com');
 
-        const candidates: Array<{ item: PublicStoreSettings; ts: number; rank: number }> = [];
-        if (serverSettings) {
-          candidates.push({
-            item: serverSettings,
-            ts: serverSettings.updatedAtMs || 0,
-            rank: serverIsDefault ? 0 : 2,
-          });
-        }
-        if (cachedSettings && (cachedSettings.updatedAtMs || 0) > 0) {
-          candidates.push({
-            item: cachedSettings,
-            ts: cachedSettings.updatedAtMs || 0,
-            rank: 1,
-          });
-        }
-        candidates.sort((a, b) => (b.ts !== a.ts ? b.ts - a.ts : b.rank - a.rank));
-        resolvedServerSettings = candidates[0]?.item || serverSettings || cachedSettings || null;
-        serverCategoriesModified =
-          Boolean(data?.categoriesModified) || !areCategoriesAtFactoryDefault(serverCategories);
-        const shouldPreferCachedCategories =
-          !serverCategoriesModified &&
-          (hasLocalCategoriesChanges() || !areCategoriesAtFactoryDefault(cachedMeta.categories)) &&
-          cachedMeta.categories.length > 0 &&
-          !areCategoriesAtFactoryDefault(cachedMeta.categories);
-        resolvedServerCategories = shouldPreferCachedCategories
-          ? cachedMeta.categories
-          : serverCategories.length > 0
-            ? serverCategories
-            : cachedMeta.categories;
-        resolvedServerProducts = serverProducts;
+      const candidates: Array<{ item: PublicStoreSettings; ts: number; rank: number }> = [];
+      if (serverSettings) {
+        candidates.push({
+          item: serverSettings,
+          ts: serverSettings.updatedAtMs || 0,
+          rank: serverIsDefault ? 0 : 2,
+        });
+      }
+      if (cachedSettings && (cachedSettings.updatedAtMs || 0) > 0) {
+        candidates.push({
+          item: cachedSettings,
+          ts: cachedSettings.updatedAtMs || 0,
+          rank: 1,
+        });
+      }
+      candidates.sort((a, b) => (b.ts !== a.ts ? b.ts - a.ts : b.rank - a.rank));
+      resolvedServerSettings = candidates[0]?.item || serverSettings || cachedSettings || null;
 
-        if (!appliedRemoteSettings && resolvedServerSettings) {
-          setSettings(resolvedServerSettings);
-          setLogoImgFailed(false);
-        }
-        if (!appliedRemoteCategories && resolvedServerCategories.length > 0) {
-          setFailedCatImages({});
-          setCategories(resolvedServerCategories);
-        }
-        if (!appliedRemoteSettings && !appliedRemoteCategories) {
-          saveCachedStorefrontMeta(resolvedServerSettings, resolvedServerCategories);
-        }
-        if (!appliedRemoteProducts && resolvedServerProducts.length > 0) {
-          syncWithServerCatalog(resolvedServerProducts, serverCatalogModified);
-        }
-      } catch {
-        // Keep bootstrap/cached state if network fails
-      } finally {
+      serverCategoriesModified =
+        Boolean(data?.categoriesModified) || !areCategoriesAtFactoryDefault(serverCategories);
+      const shouldPreferCachedCategories =
+        !serverCategoriesModified &&
+        (hasLocalCategoriesChanges() || !areCategoriesAtFactoryDefault(cachedMeta.categories)) &&
+        cachedMeta.categories.length > 0 &&
+        !areCategoriesAtFactoryDefault(cachedMeta.categories);
+      resolvedServerCategories = shouldPreferCachedCategories
+        ? cachedMeta.categories
+        : serverCategories.length > 0
+          ? serverCategories
+          : cachedMeta.categories;
+      resolvedServerProducts = serverProducts;
+
+      if (resolvedServerSettings) {
+        setSettings(resolvedServerSettings);
+        setLogoImgFailed(false);
+      }
+      if (resolvedServerCategories.length > 0) {
+        setFailedCatImages({});
+        setCategories(resolvedServerCategories);
+      }
+      saveCachedStorefrontMeta(resolvedServerSettings, resolvedServerCategories);
+      if (resolvedServerProducts.length > 0) {
+        syncWithServerCatalog(resolvedServerProducts, serverCatalogModified);
+      }
+    } catch {
+      // Keep bootstrap/cached state if network fails
+    } finally {
+      setLoading(false);
+      setStorefrontLoaded(true);
+    }
+
+    const needFirestoreSettings = !serverRequestOk || !resolvedServerSettings || serverIsDefault;
+    const needFirestoreCategories =
+      !serverRequestOk || !serverCategoriesModified || resolvedServerCategories.length === 0;
+    const needFirestoreProducts =
+      !serverRequestOk || !serverCatalogModified || resolvedServerProducts.length === 0;
+
+    if (!needFirestoreSettings && !needFirestoreCategories && !needFirestoreProducts) {
+      return;
+    }
+
+    try {
+      const remoteRes = await withTimeout(
+        Promise.allSettled([
+          needFirestoreSettings ? fetchPublicStoreSettingsFromFirestore() : Promise.resolve(null),
+          needFirestoreCategories ? fetchPublicCategoriesFromFirestore() : Promise.resolve([]),
+          needFirestoreProducts ? fetchPublicProductsFromFirestore() : Promise.resolve([]),
+        ]),
+        6000,
+        'Storefront Firestore fetch'
+      );
+
+      const [firestoreSettingsRes, firestoreCategoriesRes, firestoreProductsRes] = remoteRes;
+      const firestoreSettings =
+        firestoreSettingsRes.status === 'fulfilled' ? firestoreSettingsRes.value : null;
+      const firestoreCategories =
+        firestoreCategoriesRes.status === 'fulfilled' ? firestoreCategoriesRes.value : [];
+      const firestoreProducts =
+        firestoreProductsRes.status === 'fulfilled' ? firestoreProductsRes.value : [];
+
+      const currentTs = resolvedServerSettings?.updatedAtMs || 0;
+      const remoteTs = firestoreSettings?.updatedAtMs || (serverIsDefault ? 1 : 0);
+      const shouldUseRemoteSettings = Boolean(
+        needFirestoreSettings && firestoreSettings && remoteTs > currentTs
+      );
+      const nextSettings = shouldUseRemoteSettings ? firestoreSettings : resolvedServerSettings;
+
+      const useFirestoreCategories =
+        needFirestoreCategories &&
+        firestoreCategories.length > 0 &&
+        (resolvedServerCategories.length === 0 || !serverCategoriesModified);
+      const nextCategories = useFirestoreCategories
+        ? firestoreCategories
+        : resolvedServerCategories;
+
+      if (shouldUseRemoteSettings && nextSettings) {
+        setSettings(nextSettings);
+        setLogoImgFailed(false);
+      }
+      if (nextCategories.length > 0 && useFirestoreCategories) {
+        setFailedCatImages({});
+        setCategories(nextCategories);
+      }
+      if (shouldUseRemoteSettings || useFirestoreCategories) {
+        saveCachedStorefrontMeta(nextSettings, nextCategories);
+      }
+
+      const maxServerProdTs = resolvedServerProducts.reduce(
+        (max, p) => Math.max(max, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
+        currentTs
+      );
+      const maxLocalCachedProdTs = hasLocalCatalogChanges()
+        ? persistedProducts.reduce(
+            (max, p) => Math.max(max, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
+            0
+          )
+        : 0;
+      const maxRemoteProdTs = firestoreProducts.reduce(
+        (max, p) => Math.max(max, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
+        0
+      );
+      const useFirestoreProducts =
+        needFirestoreProducts &&
+        firestoreProducts.length > 0 &&
+        (!hasLocalCatalogChanges() || maxRemoteProdTs > maxLocalCachedProdTs) &&
+        (resolvedServerProducts.length === 0 ||
+          maxRemoteProdTs > maxServerProdTs ||
+          !serverCatalogModified);
+
+      if (useFirestoreProducts) {
+        syncWithServerCatalog(firestoreProducts, true);
         setLoading(false);
         setStorefrontLoaded(true);
       }
-    })();
-
-    const firestoreTask = (async () => {
-      try {
-        const remoteRes = await withTimeout(
-          Promise.allSettled([
-            fetchPublicStoreSettingsFromFirestore(),
-            fetchPublicCategoriesFromFirestore(),
-            fetchPublicProductsFromFirestore(),
-          ]),
-          6000,
-          'Storefront Firestore fetch'
-        );
-
-        const [firestoreSettingsRes, firestoreCategoriesRes, firestoreProductsRes] = remoteRes;
-        const firestoreSettings =
-          firestoreSettingsRes.status === 'fulfilled' ? firestoreSettingsRes.value : null;
-        const firestoreCategories =
-          firestoreCategoriesRes.status === 'fulfilled' ? firestoreCategoriesRes.value : [];
-        const firestoreProducts =
-          firestoreProductsRes.status === 'fulfilled' ? firestoreProductsRes.value : [];
-
-        if (
-          !firestoreSettings &&
-          firestoreCategories.length === 0 &&
-          firestoreProducts.length === 0
-        ) {
-          return;
-        }
-
-        // Wait briefly for serverTask to finish only if server hasn't returned yet
-        await Promise.race([
-          serverTask,
-          new Promise<void>((resolve) => window.setTimeout(resolve, 300)),
-        ]);
-
-        const currentTs = resolvedServerSettings?.updatedAtMs || 0;
-        const remoteTs = firestoreSettings?.updatedAtMs || (serverIsDefault ? 1 : 0);
-        const shouldUseRemoteSettings = Boolean(firestoreSettings && remoteTs > currentTs);
-        const nextSettings = shouldUseRemoteSettings ? firestoreSettings : resolvedServerSettings;
-
-        const useFirestoreCategories =
-          firestoreCategories.length > 0 &&
-          (resolvedServerCategories.length === 0 || !serverCategoriesModified);
-        const nextCategories = useFirestoreCategories
-          ? firestoreCategories
-          : resolvedServerCategories;
-
-        if (shouldUseRemoteSettings && nextSettings) {
-          appliedRemoteSettings = true;
-          setSettings(nextSettings);
-          setLogoImgFailed(false);
-        }
-        if (nextCategories.length > 0 && useFirestoreCategories) {
-          appliedRemoteCategories = true;
-          setFailedCatImages({});
-          setCategories(nextCategories);
-        }
-        if (shouldUseRemoteSettings || useFirestoreCategories) {
-          saveCachedStorefrontMeta(nextSettings, nextCategories);
-        }
-
-        const maxServerProdTs = resolvedServerProducts.reduce(
-          (max, p) => Math.max(max, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
-          currentTs
-        );
-        const maxLocalCachedProdTs = hasLocalCatalogChanges()
-          ? persistedProducts.reduce(
-              (max, p) => Math.max(max, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
-              0
-            )
-          : 0;
-        const maxRemoteProdTs = firestoreProducts.reduce(
-          (max, p) => Math.max(max, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
-          0
-        );
-        const useFirestoreProducts =
-          firestoreProducts.length > 0 &&
-          (!hasLocalCatalogChanges() || maxRemoteProdTs > maxLocalCachedProdTs) &&
-          (resolvedServerProducts.length === 0 ||
-            maxRemoteProdTs > maxServerProdTs ||
-            !serverCatalogModified);
-
-        if (useFirestoreProducts) {
-          appliedRemoteProducts = true;
-          syncWithServerCatalog(firestoreProducts, true);
-          setLoading(false);
-          setStorefrontLoaded(true);
-        }
-      } catch {
-        // Non-fatal: server storefront or local cache already rendered
-      }
-    })();
-
-    await Promise.allSettled([serverTask, firestoreTask]);
+    } catch {
+      // Non-fatal: server storefront or local cache already rendered
+    }
   }
 
   useEffect(() => {
@@ -1918,7 +1936,7 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
 
             <div className="px-5 pb-6 flex-1 flex flex-col">
               {/* Mobile Drawer Search Box */}
-              {headerConfig.showSearchIcon && (
+              {(headerConfig.mobileShowSearchIcon ?? headerConfig.showSearchIcon) && (
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
@@ -2086,8 +2104,14 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
 
               {/* Action Buttons */}
               <div className="mt-5 space-y-2.5">
-                <div className={`grid gap-2.5 ${headerConfig.showWishlistIcon ? 'grid-cols-2' : 'grid-cols-1'}`}>
-                  {headerConfig.showWishlistIcon && (
+                <div
+                  className={`grid gap-2.5 ${
+                    (headerConfig.mobileShowWishlistIcon ?? headerConfig.showWishlistIcon)
+                      ? 'grid-cols-2'
+                      : 'grid-cols-1'
+                  }`}
+                >
+                  {(headerConfig.mobileShowWishlistIcon ?? headerConfig.showWishlistIcon) && (
                     <button
                       type="button"
                       onClick={() => {
@@ -2116,7 +2140,7 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
                   </button>
                 </div>
 
-                {headerConfig.showAccountIcon !== false && (
+                {(headerConfig.mobileShowAccountIcon ?? (headerConfig.showAccountIcon !== false)) && (
                   <button
                     type="button"
                     onClick={() => {
@@ -2134,7 +2158,7 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
                   </button>
                 )}
 
-                {headerConfig.showTrackOrderIcon && (
+                {(headerConfig.mobileShowTrackOrderIcon ?? headerConfig.showTrackOrderIcon) && (
                   <button
                     type="button"
                     onClick={() => {

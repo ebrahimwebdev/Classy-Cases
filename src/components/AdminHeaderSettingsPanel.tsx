@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -10,10 +10,12 @@ import {
   Info,
   LayoutGrid,
   MessageCircle,
+  Monitor,
   Plus,
   RotateCcw,
   Search,
   ShoppingBag,
+  Smartphone,
   Store,
   Trash2,
   User,
@@ -231,7 +233,28 @@ export function AdminHeaderSettingsPanel({
   updateHeader,
   onOpenStorefront,
 }: AdminHeaderSettingsPanelProps) {
+  const [iconDeviceTab, setIconDeviceTab] = useState<'pc' | 'phone'>('pc');
   const enabledMobileCount = hc.mobileBottomBarItems.filter((i) => i.enabled).length;
+
+  const pcIconsState = {
+    search: hc.showSearchIcon,
+    trackOrder: hc.showTrackOrderIcon,
+    wishlist: hc.showWishlistIcon,
+    cart: hc.showCartIcon,
+    offers: hc.showOffersIcon,
+    account: hc.showAccountIcon !== false,
+  };
+  const phoneIconsState = {
+    search: hc.mobileShowSearchIcon ?? hc.showSearchIcon,
+    trackOrder: hc.mobileShowTrackOrderIcon ?? hc.showTrackOrderIcon,
+    wishlist: hc.mobileShowWishlistIcon ?? hc.showWishlistIcon,
+    cart: hc.mobileShowCartIcon ?? hc.showCartIcon,
+    offers: hc.mobileShowOffersIcon ?? hc.showOffersIcon,
+    account: hc.mobileShowAccountIcon ?? (hc.showAccountIcon !== false),
+  };
+  const activeIconsState = iconDeviceTab === 'pc' ? pcIconsState : phoneIconsState;
+  const pcEnabledIconCount = Object.values(pcIconsState).filter(Boolean).length;
+  const phoneEnabledIconCount = Object.values(phoneIconsState).filter(Boolean).length;
 
   const toggleMobileItem = (id: MobileBottomBarItemId) => {
     const target = hc.mobileBottomBarItems.find((i) => i.id === id);
@@ -363,12 +386,49 @@ export function AdminHeaderSettingsPanel({
           </div>
         </div>
 
-        {/* 2. Header Icons */}
+        {/* 2. Header Icons (Separate for PC & Phone) */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-          <div className="flex items-center gap-1.5">
-            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">Header icons</h2>
-            <Info className="w-3.5 h-3.5 text-slate-400" />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">Header icons</h2>
+              <Info className="w-3.5 h-3.5 text-slate-400" />
+            </div>
+
+            <div className="inline-flex items-center rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200/80 dark:border-slate-700">
+              <button
+                type="button"
+                onClick={() => setIconDeviceTab('pc')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                  iconDeviceTab === 'pc'
+                    ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-2xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Monitor className="w-3.5 h-3.5" />
+                <span>PC</span>
+                <span className="text-[10px] opacity-75 tabular-nums">{pcEnabledIconCount}/6</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIconDeviceTab('phone')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                  iconDeviceTab === 'phone'
+                    ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-2xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                <span>Phone</span>
+                <span className="text-[10px] opacity-75 tabular-nums">{phoneEnabledIconCount}/6</span>
+              </button>
+            </div>
           </div>
+
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 -mt-1.5">
+            {iconDeviceTab === 'pc'
+              ? 'Controlling icons visible in the desktop (PC) header.'
+              : 'Controlling icons visible in the mobile (Phone) header.'}
+          </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3.5">
             <div className="flex items-center justify-between gap-2">
@@ -376,9 +436,13 @@ export function AdminHeaderSettingsPanel({
                 Search <Info className="w-3 h-3 text-slate-400" />
               </span>
               <SwitchToggle
-                checked={hc.showSearchIcon}
-                onChange={(v) => updateHeader({ showSearchIcon: v })}
-                ariaLabel="Toggle Search icon"
+                checked={activeIconsState.search}
+                onChange={(v) =>
+                  updateHeader(
+                    iconDeviceTab === 'pc' ? { showSearchIcon: v } : { mobileShowSearchIcon: v }
+                  )
+                }
+                ariaLabel={`Toggle Search icon for ${iconDeviceTab === 'pc' ? 'PC' : 'Phone'}`}
               />
             </div>
 
@@ -387,9 +451,15 @@ export function AdminHeaderSettingsPanel({
                 Track order <Info className="w-3 h-3 text-slate-400" />
               </span>
               <SwitchToggle
-                checked={hc.showTrackOrderIcon}
-                onChange={(v) => updateHeader({ showTrackOrderIcon: v })}
-                ariaLabel="Toggle Track order icon"
+                checked={activeIconsState.trackOrder}
+                onChange={(v) =>
+                  updateHeader(
+                    iconDeviceTab === 'pc'
+                      ? { showTrackOrderIcon: v }
+                      : { mobileShowTrackOrderIcon: v }
+                  )
+                }
+                ariaLabel={`Toggle Track order icon for ${iconDeviceTab === 'pc' ? 'PC' : 'Phone'}`}
               />
             </div>
 
@@ -398,9 +468,13 @@ export function AdminHeaderSettingsPanel({
                 Wishlist <Info className="w-3 h-3 text-slate-400" />
               </span>
               <SwitchToggle
-                checked={hc.showWishlistIcon}
-                onChange={(v) => updateHeader({ showWishlistIcon: v })}
-                ariaLabel="Toggle Wishlist icon"
+                checked={activeIconsState.wishlist}
+                onChange={(v) =>
+                  updateHeader(
+                    iconDeviceTab === 'pc' ? { showWishlistIcon: v } : { mobileShowWishlistIcon: v }
+                  )
+                }
+                ariaLabel={`Toggle Wishlist icon for ${iconDeviceTab === 'pc' ? 'PC' : 'Phone'}`}
               />
             </div>
 
@@ -409,9 +483,13 @@ export function AdminHeaderSettingsPanel({
                 Cart <Info className="w-3 h-3 text-slate-400" />
               </span>
               <SwitchToggle
-                checked={hc.showCartIcon}
-                onChange={(v) => updateHeader({ showCartIcon: v })}
-                ariaLabel="Toggle Cart icon"
+                checked={activeIconsState.cart}
+                onChange={(v) =>
+                  updateHeader(
+                    iconDeviceTab === 'pc' ? { showCartIcon: v } : { mobileShowCartIcon: v }
+                  )
+                }
+                ariaLabel={`Toggle Cart icon for ${iconDeviceTab === 'pc' ? 'PC' : 'Phone'}`}
               />
             </div>
 
@@ -423,9 +501,13 @@ export function AdminHeaderSettingsPanel({
                 </div>
               </div>
               <SwitchToggle
-                checked={hc.showOffersIcon}
-                onChange={(v) => updateHeader({ showOffersIcon: v })}
-                ariaLabel="Toggle Offers icon"
+                checked={activeIconsState.offers}
+                onChange={(v) =>
+                  updateHeader(
+                    iconDeviceTab === 'pc' ? { showOffersIcon: v } : { mobileShowOffersIcon: v }
+                  )
+                }
+                ariaLabel={`Toggle Offers icon for ${iconDeviceTab === 'pc' ? 'PC' : 'Phone'}`}
               />
             </div>
 
@@ -434,9 +516,13 @@ export function AdminHeaderSettingsPanel({
                 Account <Info className="w-3 h-3 text-slate-400" />
               </span>
               <SwitchToggle
-                checked={hc.showAccountIcon !== false}
-                onChange={(v) => updateHeader({ showAccountIcon: v })}
-                ariaLabel="Toggle Account icon"
+                checked={activeIconsState.account}
+                onChange={(v) =>
+                  updateHeader(
+                    iconDeviceTab === 'pc' ? { showAccountIcon: v } : { mobileShowAccountIcon: v }
+                  )
+                }
+                ariaLabel={`Toggle Account icon for ${iconDeviceTab === 'pc' ? 'PC' : 'Phone'}`}
               />
             </div>
           </div>

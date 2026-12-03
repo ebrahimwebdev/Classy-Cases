@@ -427,13 +427,39 @@ export function AdminDashboard({
         },
         updatedAtMs: nextSettings.updatedAtMs,
       };
-      window.localStorage.setItem(
-        'classy_cases_storefront_meta_v1',
-        JSON.stringify({
-          settings: publicPayload,
-          categories: nextCategories.filter((c) => c.active !== false),
-        })
-      );
+      const activeCategories = nextCategories.filter((c) => c.active !== false);
+      try {
+        window.localStorage.setItem(
+          'classy_cases_storefront_meta_v1',
+          JSON.stringify({
+            settings: publicPayload,
+            categories: activeCategories,
+          })
+        );
+      } catch {
+        const compactCategories = activeCategories.map((c) =>
+          c.image && c.image.startsWith('data:') ? { ...c, image: '' } : c
+        );
+        const compactPayload = {
+          ...publicPayload,
+          logoUrl:
+            typeof publicPayload.logoUrl === 'string' && publicPayload.logoUrl.startsWith('data:')
+              ? ''
+              : publicPayload.logoUrl,
+          faviconUrl:
+            typeof publicPayload.faviconUrl === 'string' &&
+            publicPayload.faviconUrl.startsWith('data:')
+              ? ''
+              : publicPayload.faviconUrl,
+        };
+        window.localStorage.setItem(
+          'classy_cases_storefront_meta_v1',
+          JSON.stringify({
+            settings: compactPayload,
+            categories: compactCategories,
+          })
+        );
+      }
     } catch {
       // ignore storage quota errors
     }
@@ -1682,7 +1708,7 @@ export function AdminDashboard({
       if (settings) {
         syncStorefrontMetaCacheFromAdmin(settings, nextList);
       }
-      await runCloudWriteAndRefresh(
+      void runCloudWriteAndRefresh(
         'Category Firestore create',
         () => saveCategoryToFirestore(createdCategory, categories.length, nextList),
         { markLocalChanges: true }
@@ -1745,7 +1771,7 @@ export function AdminDashboard({
       if (settings) {
         syncStorefrontMetaCacheFromAdmin(settings, nextList);
       }
-      await runCloudWriteAndRefresh(
+      void runCloudWriteAndRefresh(
         'Category Firestore update',
         () => saveCategoryToFirestore(updatedCategory, idx, nextList),
         { markLocalChanges: true }
@@ -1925,7 +1951,7 @@ export function AdminDashboard({
     if (settings) {
       syncStorefrontMetaCacheFromAdmin(settings, nextList);
     }
-    await runCloudWriteAndRefresh(
+    void runCloudWriteAndRefresh(
       'Category Firestore delete',
       () => deleteCategoryFromFirestore(id, reparentedChildren),
       { markLocalChanges: true }
@@ -1965,7 +1991,7 @@ export function AdminDashboard({
       if (settings) {
         syncStorefrontMetaCacheFromAdmin(settings, persistedCategories);
       }
-      await runCloudWriteAndRefresh(
+      void runCloudWriteAndRefresh(
         'Category reorder Firestore sync',
         () => syncCategoriesToFirestore(persistedCategories),
         { markLocalChanges: true }

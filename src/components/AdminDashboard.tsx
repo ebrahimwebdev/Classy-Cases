@@ -778,6 +778,7 @@ export function AdminDashboard({
                     12000,
                     'Settings Cloud Sync'
                   );
+                  setPendingSettingsSync(false);
                 }
               }
             } catch {
@@ -2354,19 +2355,23 @@ export function AdminDashboard({
         const savedSettings = data.settings as StoreSettings;
         setSettings(savedSettings);
         saveCachedAdminSettings(savedSettings);
-        setPendingSettingsSync(false);
         syncStorefrontMetaCacheFromAdmin(savedSettings, categories);
         if (isVerifiedAdminFirebaseUser(auth.currentUser, savedSettings.email)) {
-          void withTimeout(
-            saveStoreSettingsToFirestore(savedSettings),
-            12000,
-            'Settings Cloud Sync'
-          )
-            .then((cloudSaved) => {
-              setSettings(cloudSaved);
-              syncStorefrontMetaCacheFromAdmin(cloudSaved, categories);
-            })
-            .catch(() => {});
+          try {
+            const cloudSaved = await withTimeout(
+              saveStoreSettingsToFirestore(savedSettings),
+              12000,
+              'Settings Cloud Sync'
+            );
+            setSettings(cloudSaved);
+            saveCachedAdminSettings(cloudSaved);
+            setPendingSettingsSync(false);
+            syncStorefrontMetaCacheFromAdmin(cloudSaved, categories);
+          } catch {
+            setPendingSettingsSync(true);
+          }
+        } else {
+          setPendingSettingsSync(true);
         }
       }
     } finally {
@@ -2504,22 +2509,38 @@ export function AdminDashboard({
           initialTab={settingsInitialTab}
           categories={categories}
           products={products}
-          onSettingsUpdated={(updated) => {
+          onSettingsUpdated={async (updated) => {
             setSettings(updated);
             saveCachedAdminSettings(updated);
-            setPendingSettingsSync(false);
             syncStorefrontMetaCacheFromAdmin(updated, categories);
-            if (isVerifiedAdminFirebaseUser(auth.currentUser, updated.email)) {
-              void withTimeout(
+            if (!isVerifiedAdminFirebaseUser(auth.currentUser, updated.email)) {
+              setPendingSettingsSync(true);
+              return {
+                cloudSynced: false,
+                reason:
+                  'Saved on this server. Connect your Admin Google account to sync across all devices.',
+              };
+            }
+            try {
+              const cloudSaved = await withTimeout(
                 saveStoreSettingsToFirestore(updated),
                 12000,
                 'Settings Cloud Sync'
-              )
-                .then((cloudSaved) => {
-                  setSettings(cloudSaved);
-                  syncStorefrontMetaCacheFromAdmin(cloudSaved, categories);
-                })
-                .catch(() => {});
+              );
+              setSettings(cloudSaved);
+              saveCachedAdminSettings(cloudSaved);
+              setPendingSettingsSync(false);
+              syncStorefrontMetaCacheFromAdmin(cloudSaved, categories);
+              return { cloudSynced: true };
+            } catch (err) {
+              setPendingSettingsSync(true);
+              return {
+                cloudSynced: false,
+                reason:
+                  err instanceof Error && err.message
+                    ? `Saved on server, but cloud sync failed: ${err.message}`
+                    : 'Saved on server, but cloud sync could not complete.',
+              };
             }
           }}
           onSessionExpired={() => setAdminToken(null)}

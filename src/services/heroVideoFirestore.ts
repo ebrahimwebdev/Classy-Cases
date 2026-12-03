@@ -26,6 +26,7 @@ export interface HeroVideoSlide {
   startingPrice: number;
   sortOrder: number;
   active: boolean;
+  updatedAtMs?: number;
 }
 
 export interface HeroMobileLayoutConfig {
@@ -148,6 +149,8 @@ export function areUntouchedDefaultSlides(slides: HeroVideoSlide[]): boolean {
     (s, idx) =>
       s.id === DEFAULT_HERO_VIDEO_SLIDES[idx].id &&
       s.videoSrc === DEFAULT_HERO_VIDEO_SLIDES[idx].videoSrc &&
+      s.headline === DEFAULT_HERO_VIDEO_SLIDES[idx].headline &&
+      s.kicker === DEFAULT_HERO_VIDEO_SLIDES[idx].kicker &&
       s.active === DEFAULT_HERO_VIDEO_SLIDES[idx].active
   );
 }
@@ -162,6 +165,43 @@ export function normalizeHeroAssetUrl(raw: string): string {
   return trimmed;
 }
 
+function extractFirestoreMillis(rawTs: unknown): number {
+  if (typeof rawTs === 'number' && Number.isFinite(rawTs) && rawTs > 0) {
+    return rawTs;
+  }
+  if (rawTs && typeof rawTs === 'object') {
+    const tsObj = rawTs as { toMillis?: () => number; seconds?: number };
+    if (typeof tsObj.toMillis === 'function') {
+      const ms = tsObj.toMillis();
+      if (Number.isFinite(ms) && ms > 0) return ms;
+    }
+    if (typeof tsObj.seconds === 'number' && Number.isFinite(tsObj.seconds) && tsObj.seconds > 0) {
+      return tsObj.seconds * 1000;
+    }
+  }
+  if (typeof rawTs === 'string' && rawTs.trim()) {
+    const parsed = Date.parse(rawTs);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+}
+
+export function getHeroCandidateTimestamp(
+  slides: HeroVideoSlide[],
+  config: HeroPlaybackConfig | null
+): number {
+  let maxTs =
+    typeof config?.updatedAtMs === 'number' && Number.isFinite(config.updatedAtMs) && config.updatedAtMs > 0
+      ? config.updatedAtMs
+      : 0;
+  for (const s of slides) {
+    if (typeof s.updatedAtMs === 'number' && Number.isFinite(s.updatedAtMs) && s.updatedAtMs > maxTs) {
+      maxTs = s.updatedAtMs;
+    }
+  }
+  return maxTs;
+}
+
 export function resolveLatestHeroState(params: {
   serverSlides: HeroVideoSlide[];
   serverConfig: HeroPlaybackConfig | null;
@@ -174,119 +214,85 @@ export function resolveLatestHeroState(params: {
   source: 'server' | 'firestore' | 'cache' | 'default';
 } {
   const { serverSlides, serverConfig, remoteSlides, remoteConfig, cached } = params;
-  const hasServer = serverSlides.length > 0;
-  const hasRemote = remoteSlides.length > 0;
   const cachedSlides = Array.isArray(cached?.slides) ? cached.slides : [];
   const cachedConfig = cached?.config || null;
-  const hasCached = cachedSlides.length > 0;
 
-  const mergedMobileLayout: HeroMobileLayoutConfig = {
-    ...DEFAULT_HERO_MOBILE_LAYOUT,
-    ...(serverConfig?.mobileLayout || {}),
-    ...(remoteConfig?.mobileLayout || {}),
+  type Candidate = {
+    source: 'server' | 'firestore' | 'cache';
+    slides: HeroVideoSlide[];
+    config: HeroPlaybackConfig | null;
+    ts: number;
+    isDefault: boolean;
+    rank: number;
   };
 
-  const withMergedLayout = (cfg: HeroPlaybackConfig | null): HeroPlaybackConfig | null => {
-    if (!cfg) {
-      return serverConfig?.mobileLayout
-        ? { ...DEFAULT_HERO_CONFIG, mobileLayout: mergedMobileLayout }
-        : null;
-    }
-    return {
-      ...cfg,
-      mobileLayout: {
-        ...DEFAULT_HERO_MOBILE_LAYOUT,
-        ...(remoteConfig?.mobileLayout || {}),
-        ...(serverConfig?.mobileLayout || {}),
-        ...(cfg.mobileLayout || {}),
-      },
-    };
-  };
-
-  if (hasServer && !hasRemote) {
-    return {
-      slides: serverSlides,
-      config: withMergedLayout(serverConfig),
+  const candidates: Candidate[] = [];
+  if (serverSlides.length > 0) {
+    candidates.push({
       source: 'server',
-    };
+      slides: serverSlides,
+      config: serverConfig,
+      ts: getHeroCandidateTimestamp(serverSlides, serverConfig),
+      isDefault: areUntouchedDefaultSlides(serverSlides),
+      rank: 2,
+    });
   }
-
-  if (!hasServer && hasRemote) {
-    return {
-      slides: remoteSlides,
-      config: withMergedLayout(remoteConfig),
+  if (remoteSlides.length > 0) {
+    candidates.push({
       source: 'firestore',
-    };
+      slides: remoteSlides,
+      config: remoteConfig,
+      ts: getHeroCandidateTimestamp(remoteSlides, remoteConfig),
+      isDefault: areUntouchedDefaultSlides(remoteSlides),
+      rank: 3,
+    });
   }
-
-  if (hasServer && hasRemote) {
-    const serverTs =
-      typeof serverConfig?.updatedAtMs === 'number' && Number.isFinite(serverConfig.updatedAtMs)
-        ? serverConfig.updatedAtMs
-        : 0;
-    const remoteTs =
-      typeof remoteConfig?.updatedAtMs === 'number' && Number.isFinite(remoteConfig.updatedAtMs)
-        ? remoteConfig.updatedAtMs
-        : 0;
-
-    if (serverTs > 0 && remoteTs > 0) {
-      if (remoteTs > serverTs) {
-        return {
-          slides: remoteSlides,
-          config: withMergedLayout(remoteConfig),
-          source: 'firestore',
-        };
-      }
-      return {
-        slides: serverSlides,
-        config: withMergedLayout(serverConfig),
-        source: 'server',
-      };
-    }
-
-    const serverDefault = areUntouchedDefaultSlides(serverSlides);
-    const remoteDefault = areUntouchedDefaultSlides(remoteSlides);
-
-    if (!serverDefault && remoteDefault) {
-      return {
-        slides: serverSlides,
-        config: withMergedLayout(serverConfig),
-        source: 'server',
-      };
-    }
-    if (serverDefault && !remoteDefault) {
-      return {
-        slides: remoteSlides,
-        config: withMergedLayout(remoteConfig),
-        source: 'firestore',
-      };
-    }
-    if (remoteTs > serverTs) {
-      return {
-        slides: remoteSlides,
-        config: withMergedLayout(remoteConfig),
-        source: 'firestore',
-      };
-    }
-    return {
-      slides: serverSlides,
-      config: withMergedLayout(serverConfig),
-      source: 'server',
-    };
-  }
-
-  if (hasCached) {
-    return {
-      slides: cachedSlides,
-      config: withMergedLayout(cachedConfig || serverConfig || remoteConfig || DEFAULT_HERO_CONFIG),
+  if (cachedSlides.length > 0) {
+    candidates.push({
       source: 'cache',
+      slides: cachedSlides,
+      config: cachedConfig,
+      ts: getHeroCandidateTimestamp(cachedSlides, cachedConfig),
+      isDefault: areUntouchedDefaultSlides(cachedSlides),
+      rank: 1,
+    });
+  }
+
+  if (candidates.length === 0) {
+    return {
+      slides: DEFAULT_HERO_VIDEO_SLIDES,
+      config: serverConfig || remoteConfig || DEFAULT_HERO_CONFIG,
+      source: 'default',
     };
   }
+
+  candidates.sort((a, b) => {
+    if (a.ts !== b.ts) return b.ts - a.ts;
+    if (a.isDefault !== b.isDefault) return a.isDefault ? 1 : -1;
+    return b.rank - a.rank;
+  });
+
+  const winner = candidates[0];
+  const fallbackConfig =
+    winner.config || remoteConfig || serverConfig || cachedConfig || null;
+  const normalizedConfig: HeroPlaybackConfig | null = fallbackConfig
+    ? {
+        ...fallbackConfig,
+        updatedAtMs:
+          winner.ts > 0 ? Math.max(fallbackConfig.updatedAtMs || 0, winner.ts) : fallbackConfig.updatedAtMs,
+        mobileLayout: {
+          ...DEFAULT_HERO_MOBILE_LAYOUT,
+          ...(serverConfig?.mobileLayout || {}),
+          ...(remoteConfig?.mobileLayout || {}),
+          ...(winner.config?.mobileLayout || {}),
+        },
+      }
+    : null;
 
   return {
-    slides: DEFAULT_HERO_VIDEO_SLIDES,
-    config: withMergedLayout(serverConfig || remoteConfig || DEFAULT_HERO_CONFIG),
-    source: 'default',
+    slides: winner.slides,
+    config: normalizedConfig,
+    source: winner.source,
   };
 }
 
@@ -323,6 +329,7 @@ export function sanitizeSlideId(rawId: string): string {
 }
 
 function normalizeSlideData(id: string, data: Record<string, unknown>): HeroVideoSlide {
+  const updatedAtMs = extractFirestoreMillis(data.updatedAt) || extractFirestoreMillis(data.updatedAtMs);
   return {
     id,
     label: typeof data.label === 'string' && data.label.trim() ? data.label.trim() : 'Hero Slide',
@@ -337,6 +344,7 @@ function normalizeSlideData(id: string, data: Record<string, unknown>): HeroVide
     startingPrice: typeof data.startingPrice === 'number' && Number.isFinite(data.startingPrice) ? data.startingPrice : 0,
     sortOrder: typeof data.sortOrder === 'number' && Number.isFinite(data.sortOrder) ? data.sortOrder : 0,
     active: data.active !== false,
+    ...(updatedAtMs > 0 ? { updatedAtMs } : {}),
   };
 }
 
@@ -394,13 +402,8 @@ export async function fetchPublicHeroConfig(): Promise<HeroPlaybackConfig | null
     const snap = await getDoc(doc(db, HERO_CONFIG_COLLECTION, HERO_CONFIG_DOC_ID));
     if (!snap.exists()) return null;
     const data = snap.data() as Record<string, unknown>;
-    const rawTs = data.updatedAt as { toMillis?: () => number; seconds?: number } | undefined;
     const updatedAtMs =
-      typeof rawTs?.toMillis === 'function'
-        ? rawTs.toMillis()
-        : typeof rawTs?.seconds === 'number'
-          ? rawTs.seconds * 1000
-          : undefined;
+      extractFirestoreMillis(data.updatedAt) || extractFirestoreMillis(data.updatedAtMs) || undefined;
     const rawMobile =
       data.mobileLayout && typeof data.mobileLayout === 'object'
         ? (data.mobileLayout as Partial<HeroMobileLayoutConfig>)
@@ -454,7 +457,7 @@ export async function saveHeroVideoSlideToFirestore(slide: HeroVideoSlide): Prom
     );
 
     await setDoc(slideRef, payload);
-    return { ...slide, id: safeId };
+    return { ...slide, id: safeId, updatedAtMs: Date.now() };
   } catch (error) {
     if (error instanceof Error && (error.message.includes('Video URL') || error.message.includes('Poster URL'))) {
       throw error;
@@ -514,6 +517,7 @@ export async function saveHeroConfigToFirestore(config: HeroPlaybackConfig): Pro
       activeSlideId: payload.activeSlideId,
       autoAdvanceSeconds: payload.autoAdvanceSeconds,
       mobileLayout: mobileLayoutPayload,
+      updatedAtMs: Date.now(),
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);

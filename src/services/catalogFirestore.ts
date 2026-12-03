@@ -43,6 +43,26 @@ function sanitizeDocId(rawId: string, prefix: string): string {
   return cleaned && ID_PATTERN.test(cleaned) ? cleaned : `${prefix}-${Date.now()}`;
 }
 
+function sanitizeProductSlug(rawSlug: string, fallbackTitle: string): string {
+  const source = (rawSlug || '').trim() || (fallbackTitle || '').trim();
+  const cleaned = source
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 140);
+  return cleaned || `product-${Date.now()}`;
+}
+
+function sanitizeProductSlug(rawSlug: string, fallbackTitle: string): string {
+  const source = (rawSlug || '').trim() || (fallbackTitle || '').trim();
+  const cleaned = source
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 140);
+  return cleaned || `product-${Date.now()}`;
+}
+
 function isSafeImage(val: unknown): val is string {
   if (typeof val !== 'string') return false;
   const trimmed = val.trim();
@@ -202,6 +222,10 @@ function normalizeProductDoc(id: string, data: Record<string, unknown>): Product
     active: data.active !== false,
     featured: Boolean(data.featured),
     createdAt: str(data.createdAtIso) || new Date().toISOString(),
+    updatedAtMs:
+      typeof data.updatedAtMs === 'number' && Number.isFinite(data.updatedAtMs)
+        ? data.updatedAtMs
+        : undefined,
     sortOrder: Math.max(0, Math.round(num(data.sortOrder))),
   };
 }
@@ -229,10 +253,18 @@ async function buildValidatedProductPayload(
       ? Math.min(100, Math.max(0, Math.round(((originalPrice - price) / originalPrice) * 100)))
       : 0;
 
+  const safeTitle = (product.title?.trim() || 'Product').slice(0, 200);
+  const safeUpdatedAtMs =
+    typeof product.updatedAtMs === 'number' &&
+    Number.isFinite(product.updatedAtMs) &&
+    product.updatedAtMs >= 0
+      ? product.updatedAtMs
+      : Date.now();
+
   return {
     id: safeId,
-    title: (product.title?.trim() || 'Product').slice(0, 200),
-    slug: (product.slug || '').trim().slice(0, 200),
+    title: safeTitle,
+    slug: sanitizeProductSlug(product.slug || '', safeTitle),
     category: (product.category?.trim() || 'Motorola').slice(0, 100),
     brand: (product.brand || '').trim().slice(0, 100),
     alsoShowIn: Array.isArray(product.alsoShowIn)
@@ -240,7 +272,7 @@ async function buildValidatedProductPayload(
       : [],
     brandModels:
       Array.isArray(product.brandModels) && product.brandModels.length > 0
-        ? product.brandModels.map((x) => String(x).trim()).filter(Boolean).slice(0, 100)
+        ? product.brandModels.map((x) => String(x).trim()).filter(Boolean).slice(0, 50)
         : ['Standard Fit'],
     variantOptions: Array.isArray(product.variantOptions)
       ? product.variantOptions
@@ -256,7 +288,7 @@ async function buildValidatedProductPayload(
     variants: Array.isArray(product.variants)
       ? product.variants
           .filter((v) => v && typeof v.label === 'string' && v.label.trim())
-          .slice(0, 100)
+          .slice(0, 50)
           .map((v, idx) => ({
             id: (v.id || `var-${idx + 1}`).trim().slice(0, 64),
             label: v.label.trim().slice(0, 120),
@@ -280,10 +312,10 @@ async function buildValidatedProductPayload(
     sku: (product.sku || '').trim().slice(0, 80),
     image: mainImage,
     galleryImages: safeGallery,
-    shortDescription: (product.shortDescription || '').trim().slice(0, 500),
-    description: (product.description || '').trim().slice(0, 10000),
+    shortDescription: (product.shortDescription || '').trim().slice(0, 600),
+    description: (product.description || '').trim().slice(0, 4000),
     requiresShipping: product.requiresShipping !== false,
-    weightKg: Math.min(1000, Math.max(0, Number(product.weightKg ?? 0.5) || 0)),
+    weightKg: Math.min(500, Math.max(0, Number(product.weightKg ?? 0.5) || 0)),
     shippingClass: (product.shippingClass || 'No class').trim().slice(0, 80),
     specifications: Array.isArray(product.specifications)
       ? product.specifications
@@ -296,11 +328,12 @@ async function buildValidatedProductPayload(
       : [],
     customerPrompt: (product.customerPrompt || '').trim().slice(0, 300),
     seoTitle: (product.seoTitle || '').trim().slice(0, 200),
-    seoDescription: (product.seoDescription || '').trim().slice(0, 500),
+    seoDescription: (product.seoDescription || '').trim().slice(0, 400),
     active: product.active !== false,
     featured: Boolean(product.featured),
     createdAtIso: (product.createdAt || new Date().toISOString()).slice(0, 64),
     sortOrder: Math.min(10000, Math.max(0, Math.round(Number(sortOrder) || 0))),
+    updatedAtMs: safeUpdatedAtMs,
     createdAt: existingCreatedAt || serverTimestamp(),
     updatedAt: serverTimestamp(),
     updatedByUid: uid,
@@ -352,7 +385,14 @@ export async function saveProductToFirestore(product: Product, sortOrder = 0): P
       existingCreatedAt
     );
     await setDoc(docRef, payload);
-    return { ...product, id: safeId, image: payload.image, galleryImages: payload.galleryImages };
+    return {
+      ...product,
+      id: safeId,
+      slug: payload.slug,
+      image: payload.image,
+      galleryImages: payload.galleryImages,
+      updatedAtMs: payload.updatedAtMs,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

@@ -206,25 +206,59 @@ export function AdminSettingsPanels({
   });
 
   const updateStorefront = (patch: Partial<StorefrontPageConfig>) =>
-    setForm((prev) => ({ ...prev, storefrontConfig: { ...sf, ...patch } }));
+    setForm((prev) => ({
+      ...prev,
+      storefrontConfig: { ...DEFAULT_STOREFRONT, ...(prev.storefrontConfig || {}), ...patch },
+    }));
 
   const updateHeader = (patch: Partial<HeaderConfigSettings>) =>
-    setForm((prev) => ({ ...prev, headerConfig: { ...hc, ...patch } }));
+    setForm((prev) => ({
+      ...prev,
+      headerConfig: { ...mergeHeaderConfig(prev.headerConfig), ...patch },
+    }));
 
   const updateFooter = (patch: Partial<FooterConfigSettings>) =>
-    setForm((prev) => ({ ...prev, footerConfig: { ...fc, ...patch } }));
+    setForm((prev) => ({
+      ...prev,
+      footerConfig: {
+        ...mergeFooterConfig(prev.footerConfig, {
+          storeName: prev.storeName,
+          tagline: prev.tagline,
+          phone: prev.phone,
+          email: prev.email,
+          address: prev.address,
+          openingHours: prev.openingHours,
+          shippingInsideDhaka: prev.shippingInsideDhaka,
+          shippingOutsideDhaka: prev.shippingOutsideDhaka,
+          freeShippingThreshold: prev.freeShippingThreshold,
+        }),
+        ...patch,
+      },
+    }));
 
   const updateOrders = (patch: Partial<OrderConfigSettings>) =>
-    setForm((prev) => ({ ...prev, orderSettings: { ...os, ...patch } }));
+    setForm((prev) => ({
+      ...prev,
+      orderSettings: { ...DEFAULT_ORDERS, ...(prev.orderSettings || {}), ...patch },
+    }));
 
   const updateDelivery = (patch: Partial<DeliveryConfigSettings>) =>
-    setForm((prev) => ({ ...prev, deliverySettings: { ...ds, ...patch } }));
+    setForm((prev) => ({
+      ...prev,
+      deliverySettings: { ...DEFAULT_DELIVERY, ...(prev.deliverySettings || {}), ...patch },
+    }));
 
   const updateMarketing = (patch: Partial<MarketingConfigSettings>) =>
-    setForm((prev) => ({ ...prev, marketingSettings: { ...ms, ...patch } }));
+    setForm((prev) => ({
+      ...prev,
+      marketingSettings: { ...DEFAULT_MARKETING, ...(prev.marketingSettings || {}), ...patch },
+    }));
 
   const updateSystem = (patch: Partial<SystemConfigSettings>) =>
-    setForm((prev) => ({ ...prev, systemSettings: { ...sys, ...patch } }));
+    setForm((prev) => ({
+      ...prev,
+      systemSettings: { ...DEFAULT_SYSTEM, ...(prev.systemSettings || {}), ...patch },
+    }));
 
   if (activeTab === 'Header') {
     return (
@@ -257,7 +291,20 @@ export function AdminSettingsPanels({
 
   if (activeTab === 'Footer') {
     const persistFooter = (patch: Partial<FooterConfigSettings>, successMsg?: string) => {
-      const nextFc = { ...fc, ...patch };
+      const nextFc = {
+        ...mergeFooterConfig(form.footerConfig, {
+          storeName: form.storeName,
+          tagline: form.tagline,
+          phone: form.phone,
+          email: form.email,
+          address: form.address,
+          openingHours: form.openingHours,
+          shippingInsideDhaka: form.shippingInsideDhaka,
+          shippingOutsideDhaka: form.shippingOutsideDhaka,
+          freeShippingThreshold: form.freeShippingThreshold,
+        }),
+        ...patch,
+      };
       const nextForm: StoreSettings = { ...form, footerConfig: nextFc };
       setForm(nextForm);
       if (onPersistSettings) {

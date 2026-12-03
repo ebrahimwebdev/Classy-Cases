@@ -93,7 +93,9 @@ interface AdminSettingsProps {
   initialTab?: SettingsTab;
   categories?: Category[];
   products?: Product[];
-  onSettingsUpdated: (settings: StoreSettings) => void;
+  onSettingsUpdated: (
+    settings: StoreSettings
+  ) => Promise<{ cloudSynced: boolean; reason?: string } | void> | void;
   onSessionExpired?: () => void;
   onCloseToDashboard: () => void;
   onOpenStorefront: () => void;
@@ -113,10 +115,15 @@ export function AdminSettings({
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [searchTerm, setSearchTerm] = useState('');
   const [form, setForm] = useState<StoreSettings>(settings);
+  const [lastSyncedJson, setLastSyncedJson] = useState<string>(() => JSON.stringify(settings));
   const lastSyncedJsonRef = useRef<string>(JSON.stringify(settings));
   const [saving, setSaving] = useState(false);
   const [savedBanner, setSavedBanner] = useState('');
+  const [warningBanner, setWarningBanner] = useState('');
   const [errorBanner, setErrorBanner] = useState('');
+  const [pendingLeaveAction, setPendingLeaveAction] = useState<'dashboard' | 'storefront' | null>(
+    null
+  );
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const faviconInputRef = useRef<HTMLInputElement | null>(null);
   const paymentLogoInputRefs = useRef<Record<'bkash' | 'nagad' | 'card' | 'cod', HTMLInputElement | null>>({
@@ -126,26 +133,42 @@ export function AdminSettings({
     cod: null,
   });
 
+  const hasUnsavedChanges =
+    activeTab !== 'Hero Video' && JSON.stringify(form) !== lastSyncedJson;
+
   React.useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab]);
 
   React.useEffect(() => {
     const incomingJson = JSON.stringify(settings);
-    if (incomingJson === lastSyncedJsonRef.current) return;
+    const prevBaselineJson = lastSyncedJsonRef.current;
+    if (incomingJson === prevBaselineJson) return;
+    lastSyncedJsonRef.current = incomingJson;
+    setLastSyncedJson(incomingJson);
     setForm((prevForm) => {
-      const hasLocalEdits = JSON.stringify(prevForm) !== lastSyncedJsonRef.current;
-      lastSyncedJsonRef.current = incomingJson;
+      const hasLocalEdits = JSON.stringify(prevForm) !== prevBaselineJson;
       return hasLocalEdits ? prevForm : settings;
     });
   }, [settings]);
 
+  React.useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [hasUnsavedChanges]);
+
   async function persistSettings(
     nextForm: StoreSettings,
     successMessage = 'Settings saved and synced to live storefront.'
-  ) {
+  ): Promise<boolean> {
     setSaving(true);
     setSavedBanner('');
+    setWarningBanner('');
     setErrorBanner('');
     const payloadToSave: StoreSettings = {
       ...nextForm,
@@ -170,33 +193,59 @@ export function AdminSettings({
       if (res.status === 401) {
         setErrorBanner('Your admin session expired. Please sign in again.');
         onSessionExpired?.();
-        return;
+        return false;
       }
       if (!res.ok) {
         setErrorBanner(data.error || `Failed to save settings (HTTP ${res.status})`);
-        return;
+        return false;
       }
       const savedSettings: StoreSettings = (data.settings || payloadToSave) as StoreSettings;
+      const savedJson = JSON.stringify(savedSettings);
       saveCachedAdminSettings(savedSettings);
-      lastSyncedJsonRef.current = JSON.stringify(savedSettings);
+      lastSyncedJsonRef.current = savedJson;
+      setLastSyncedJson(savedJson);
       setForm(savedSettings);
-      onSettingsUpdated(savedSettings);
       applyDocumentFavicon(savedSettings.faviconUrl, savedSettings.storeName);
-      setSavedBanner(successMessage);
-      setTimeout(() => setSavedBanner(''), 3200);
+
+      const syncResult = await onSettingsUpdated(savedSettings);
+      if (syncResult && syncResult.cloudSynced === false) {
+        setWarningBanner(
+          syncResult.reason ||
+            'Saved on this server. Connect your Admin Google account to sync across all devices.'
+        );
+        setTimeout(() => setWarningBanner(''), 5500);
+      } else {
+        setSavedBanner(successMessage);
+        setTimeout(() => setSavedBanner(''), 3200);
+      }
+      return true;
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         setErrorBanner('Save request timed out. Please try again.');
       } else {
         setErrorBanner('Network error while saving settings');
       }
+      return false;
     } finally {
       setSaving(false);
     }
   }
 
-  async function handleSave() {
-    await persistSettings(form);
+  async function handleSave(): Promise<boolean> {
+    return persistSettings(form);
+  }
+
+  function executeLeaveAction(action: 'dashboard' | 'storefront') {
+    if (action === 'storefront') onOpenStorefront();
+    else onCloseToDashboard();
+  }
+
+  function requestLeave(action: 'dashboard' | 'storefront') {
+    if (hasUnsavedChanges) {
+      setPendingLeaveAction(action);
+      return;
+    }
+    executeLeaveAction(action);
   }
 
   async function handleBrandFileChange(field: 'logoUrl' | 'faviconUrl', file: File | undefined) {
@@ -450,26 +499,43 @@ export function AdminSettings({
 
   return (
     <div className="min-h-screen flex flex-col bg-[#f8f9fb] dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-x-hidden">
-      {/* Top Bar matching Screenshot 3 */}
-      <header className="h-14 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 flex items-center justify-between gap-3 sticky top-0 z-20">
+      {/* Top Bar */}
+      <header className="h-14 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3 sticky top-0 z-20">
         <div className="flex items-center gap-2 text-xs sm:text-sm min-w-0">
           <button
             type="button"
-            onClick={onCloseToDashboard}
+            onClick={() => requestLeave('dashboard')}
             className="p-1.5 rounded-md border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/70 shrink-0"
             title="Back to Dashboard"
           >
             <Layout className="w-4 h-4" />
           </button>
-          <span className="text-slate-500 dark:text-slate-400">Settings</span>
-          <span className="text-slate-400 dark:text-slate-500">›</span>
+          <span className="text-slate-500 dark:text-slate-400 hidden sm:inline">Settings</span>
+          <span className="text-slate-400 dark:text-slate-500 hidden sm:inline">›</span>
           <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">{activeTab}</span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {activeTab !== 'Hero Video' && (
+            <button
+              type="button"
+              onClick={() => {
+                void handleSave();
+              }}
+              disabled={saving}
+              className={`px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+                hasUnsavedChanges
+                  ? 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-sm'
+                  : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/70'
+              }`}
+            >
+              {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{saving ? 'Saving...' : hasUnsavedChanges ? 'Save Changes' : 'Save'}</span>
+            </button>
+          )}
           <button
             type="button"
-            onClick={onOpenStorefront}
+            onClick={() => requestLeave('storefront')}
             title="Open Live Storefront"
             className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-center text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/70"
           >
@@ -477,7 +543,7 @@ export function AdminSettings({
           </button>
           <button
             type="button"
-            onClick={onCloseToDashboard}
+            onClick={() => requestLeave('dashboard')}
             title="Back to Operations Dashboard"
             className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center hover:bg-indigo-100 dark:hover:bg-indigo-500/25"
           >
@@ -495,7 +561,7 @@ export function AdminSettings({
           </div>
           <button
             type="button"
-            onClick={onCloseToDashboard}
+            onClick={() => requestLeave('dashboard')}
             aria-label="Close settings"
             className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
           >
@@ -551,24 +617,31 @@ export function AdminSettings({
         </aside>
 
         {/* Settings Content */}
-        <main className="flex-1 p-5 sm:p-8 overflow-y-auto">
+        <main className="flex-1 p-5 sm:p-8 pb-24 overflow-y-auto">
           <div className={`${activeTab === 'Header' || activeTab === 'Footer' ? 'max-w-7xl' : 'max-w-5xl'} mx-auto space-y-5`}>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">{activeTab}</h1>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 {savedBanner && (
                   <span className="text-xs font-medium text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1">
                     <Check className="w-3.5 h-3.5" />
                     {savedBanner}
                   </span>
                 )}
+                {warningBanner && (
+                  <span className="text-xs font-medium text-amber-700 dark:text-amber-300">
+                    {warningBanner}
+                  </span>
+                )}
                 {errorBanner && <span className="text-xs text-red-600 dark:text-red-400">{errorBanner}</span>}
                 {activeTab !== 'Hero Video' && (
                   <button
                     type="button"
-                    onClick={handleSave}
+                    onClick={() => {
+                      void handleSave();
+                    }}
                     disabled={saving}
-                    className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 transition-colors inline-flex items-center gap-1.5 disabled:opacity-60"
+                    className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 transition-colors inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
                   >
                     {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                     <span>Save Changes</span>
@@ -1426,20 +1499,22 @@ export function AdminSettings({
                 form={form}
                 setForm={setForm}
                 categories={categories}
-                hasUnsavedChanges={JSON.stringify(form) !== JSON.stringify(settings)}
+                hasUnsavedChanges={hasUnsavedChanges}
                 onDiscardChanges={() => {
                   setForm(settings);
                   setSavedBanner('Unsaved changes discarded.');
                   setTimeout(() => setSavedBanner(''), 3000);
                 }}
-                onOpenStorefront={onOpenStorefront}
+                onOpenStorefront={() => requestLeave('storefront')}
                 onNavigateSettingsTab={(tab) => setActiveTab(tab as SettingsTab)}
                 onStatusMessage={(msg) => {
                   setSavedBanner(msg);
                   setTimeout(() => setSavedBanner(''), 3500);
                 }}
                 onErrorMessage={(msg) => setErrorBanner(msg)}
-                onPersistSettings={persistSettings}
+                onPersistSettings={async (nextForm, msg) => {
+                  await persistSettings(nextForm, msg);
+                }}
               />
             )}
 
@@ -1457,7 +1532,7 @@ export function AdminSettings({
                   <div className="pt-2">
                     <button
                       type="button"
-                      onClick={onOpenStorefront}
+                      onClick={() => requestLeave('storefront')}
                       className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/70 inline-flex items-center gap-1.5"
                     >
                       <Store className="w-3.5 h-3.5" />
@@ -1469,6 +1544,99 @@ export function AdminSettings({
           </div>
         </main>
       </div>
+
+      {/* Floating Save Bar when scrolling on mobile/desktop */}
+      {hasUnsavedChanges && (
+        <div className="fixed bottom-3 left-3 right-3 sm:left-auto sm:right-6 sm:w-auto z-30">
+          <div className="bg-slate-900 dark:bg-slate-800 text-white border border-slate-700 rounded-xl px-3.5 py-2.5 shadow-xl flex items-center justify-between gap-3">
+            <span className="text-xs font-medium text-slate-200 whitespace-nowrap">
+              Edits ready to save
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setForm(settings);
+                  setSavedBanner('Changes discarded.');
+                  setTimeout(() => setSavedBanner(''), 2500);
+                }}
+                disabled={saving}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-300 hover:bg-slate-800 dark:hover:bg-slate-700 cursor-pointer disabled:opacity-50"
+              >
+                Discard
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void handleSave();
+                }}
+                disabled={saving}
+                className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{saving ? 'Saving...' : 'Save Changes'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Unsaved Leave Guard Modal */}
+      {pendingLeaveAction && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4">
+            <div className="space-y-1">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                Save changes before leaving?
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                You made changes in {activeTab} that have not been saved yet.
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row sm:justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingLeaveAction(null)}
+                disabled={saving}
+                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = pendingLeaveAction;
+                  setPendingLeaveAction(null);
+                  setForm(settings);
+                  if (target) executeLeaveAction(target);
+                }}
+                disabled={saving}
+                className="px-3 py-2 rounded-lg border border-rose-200 dark:border-rose-900/50 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+              >
+                Discard
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = pendingLeaveAction;
+                  const ok = await handleSave();
+                  if (ok && target) {
+                    setPendingLeaveAction(null);
+                    executeLeaveAction(target);
+                  } else {
+                    setPendingLeaveAction(null);
+                  }
+                }}
+                disabled={saving}
+                className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Save & Continue</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

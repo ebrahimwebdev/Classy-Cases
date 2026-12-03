@@ -21,6 +21,7 @@ import {
   deleteHeroVideoSlideFromFirestore,
   fetchAdminHeroSlides,
   fetchPublicHeroConfig,
+  fetchPublicHeroSlides,
   isValidHeroVideoUrl,
   loadCachedHeroState,
   normalizeHeroAssetUrl,
@@ -308,9 +309,11 @@ export function AdminHeroVideoSettings({
     setErrorMsg('');
     try {
       const [remoteSlides, remoteConfig, serverRes] = await Promise.all([
-        withTimeout(fetchAdminHeroSlides(), 10000, 'Hero Firestore slides load').catch(() => []),
+        withTimeout(fetchAdminHeroSlides(), 10000, 'Hero Firestore slides load').catch(() =>
+          withTimeout(fetchPublicHeroSlides(), 10000, 'Hero Firestore public slides load').catch(() => [])
+        ),
         withTimeout(fetchPublicHeroConfig(), 10000, 'Hero Firestore config load').catch(() => null),
-        fetchWithTimeout('/api/hero-videos', {}, 12000)
+        fetchWithTimeout('/api/hero-videos', { cache: 'no-store' }, 12000)
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null) as Promise<{
           slides?: HeroVideoSlide[];
@@ -354,7 +357,7 @@ export function AdminHeroVideoSettings({
         heroConfig: resolvedConfig,
       });
 
-      if (resolved.source === 'cache' && adminToken) {
+      if ((resolved.source === 'cache' || resolved.source === 'firestore') && adminToken) {
         void persistToBackend(nextSlides, resolvedConfig).catch(() => {});
       }
     } catch (err) {

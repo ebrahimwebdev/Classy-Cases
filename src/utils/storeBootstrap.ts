@@ -28,6 +28,7 @@ export interface StorefrontBootstrapPayload {
   categories: Category[];
   products: Product[];
   catalogModified: boolean;
+  categoriesModified?: boolean;
   heroVideos: {
     slides: HeroVideoSlide[];
     config: HeroPlaybackConfig | null;

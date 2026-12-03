@@ -46,6 +46,7 @@ import {
   listHeroMediaFromSql,
   loadOrSeedStoreFromSql,
   reorderCategoriesInSql,
+  replaceCategoriesInSql,
   replaceProductsInSql,
   saveHeroMediaToSql,
   saveStoreConfigToSql,
@@ -981,6 +982,10 @@ async function ensureStoreLoaded(): Promise<void> {
       }
     }
 
+    await hydrateStoreFromFirestoreRest(2500).catch((err) => {
+      console.warn('[Store] Initial Firestore hydration skipped:', err);
+    });
+
     storeLoaded = true;
   })();
 
@@ -1427,8 +1432,691 @@ type FirestoreFieldVal = {
   integerValue?: string;
   doubleValue?: number;
   booleanValue?: boolean;
+  timestampValue?: string;
+  nullValue?: null;
   arrayValue?: { values?: FirestoreFieldVal[] };
+  mapValue?: { fields?: Record<string, FirestoreFieldVal> };
 };
+
+function parseFirestoreTimestampMs(val: unknown): number {
+  if (typeof val === 'number' && Number.isFinite(val) && val > 0) return val;
+  if (typeof val === 'string' && val.trim()) {
+    const ms = Date.parse(val);
+    return Number.isFinite(ms) && ms > 0 ? ms : 0;
+  }
+  if (val && typeof val === 'object') {
+    const fv = val as FirestoreFieldVal;
+    if (fv.timestampValue) {
+      const ms = Date.parse(fv.timestampValue);
+      return Number.isFinite(ms) && ms > 0 ? ms : 0;
+    }
+    if (fv.integerValue !== undefined) {
+      const n = Number(fv.integerValue);
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    }
+    if (typeof fv.doubleValue === 'number' && Number.isFinite(fv.doubleValue) && fv.doubleValue > 0) {
+      return fv.doubleValue;
+    }
+  }
+  return 0;
+}
+
+function decodeFirestoreValue(val: FirestoreFieldVal | undefined): unknown {
+  if (!val || typeof val !== 'object') return undefined;
+  if (val.nullValue !== undefined) return null;
+  if (val.stringValue !== undefined) return val.stringValue;
+  if (val.booleanValue !== undefined) return val.booleanValue;
+  if (val.integerValue !== undefined) {
+    const n = Number(val.integerValue);
+    return Number.isFinite(n) ? n : 0;
+  }
+  if (val.doubleValue !== undefined) return val.doubleValue;
+  if (val.timestampValue !== undefined) return val.timestampValue;
+  if (val.arrayValue) {
+    return (val.arrayValue.values || []).map((item) => decodeFirestoreValue(item));
+  }
+  if (val.mapValue) {
+    return decodeFirestoreFields(val.mapValue.fields);
+  }
+  return undefined;
+}
+
+function decodeFirestoreFields(fields?: Record<string, FirestoreFieldVal>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!fields || typeof fields !== 'object') return out;
+  for (const [key, val] of Object.entries(fields)) {
+    out[key] = decodeFirestoreValue(val);
+  }
+  return out;
+}
+
+interface FirestoreRestDoc {
+  id: string;
+  fields: Record<string, unknown>;
+  updateTimeMs: number;
+}
+
+async function fetchFirestorePublicDocRest(
+  docPath: string,
+  timeoutMs: number
+): Promise<FirestoreRestDoc | null> {
+  const projectId = firebaseConfig.projectId;
+  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+  if (!projectId) return null;
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/${docPath}`;
+  const resp = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!resp.ok) return null;
+  const raw = (await resp.json().catch(() => null)) as {
+    name?: string;
+    fields?: Record<string, FirestoreFieldVal>;
+    updateTime?: string;
+  } | null;
+  if (!raw?.fields) return null;
+  const id = raw.name?.split('/').pop() || docPath.split('/').pop() || '';
+  return {
+    id,
+    fields: decodeFirestoreFields(raw.fields),
+    updateTimeMs: Math.max(
+      parseFirestoreTimestampMs(raw.updateTime),
+      parseFirestoreTimestampMs(raw.fields.updatedAt),
+      parseFirestoreTimestampMs(raw.fields.updatedAtMs)
+    ),
+  };
+}
+
+async function runFirestoreActiveQueryRest(
+  collectionId: string,
+  timeoutMs: number
+): Promise<FirestoreRestDoc[]> {
+  const projectId = firebaseConfig.projectId;
+  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+  if (!projectId) return [];
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents:runQuery`;
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(timeoutMs),
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'active' },
+            op: 'EQUAL',
+            value: { booleanValue: true },
+          },
+        },
+      },
+    }),
+  });
+  if (!resp.ok) return [];
+  const rows = (await resp.json().catch(() => [])) as Array<{
+    document?: {
+      name?: string;
+      fields?: Record<string, FirestoreFieldVal>;
+      updateTime?: string;
+    };
+  }>;
+  const docs: FirestoreRestDoc[] = [];
+  for (const row of rows) {
+    const doc = row.document;
+    if (!doc?.fields) continue;
+    const id = doc.name?.split('/').pop() || '';
+    if (!id) continue;
+    docs.push({
+      id,
+      fields: decodeFirestoreFields(doc.fields),
+      updateTimeMs: Math.max(
+        parseFirestoreTimestampMs(doc.updateTime),
+        parseFirestoreTimestampMs(doc.fields.updatedAt),
+        parseFirestoreTimestampMs(doc.fields.updatedAtMs)
+      ),
+    });
+  }
+  return docs;
+}
+
+function areSettingsAtFactoryDefaultServer(s: StoreSettings | undefined): boolean {
+  if (!s) return true;
+  if (typeof s.updatedAtMs === 'number' && s.updatedAtMs > 0) return false;
+  return (
+    s.storeName === 'Classy Cases' &&
+    !s.logoUrl &&
+    !s.faviconUrl &&
+    s.phone === '01799576210' &&
+    s.email === 'mdebrahim.contact@gmail.com'
+  );
+}
+
+let lastFirestoreRefreshAt = 0;
+let firestoreRefreshInFlight: Promise<void> | null = null;
+
+async function hydrateStoreFromFirestoreRest(timeoutMs = 2500): Promise<void> {
+  lastFirestoreRefreshAt = Date.now();
+  const [heroConfigRes, heroSlidesRes, settingsRes, categoriesRes, productsRes] =
+    await Promise.allSettled([
+      fetchFirestorePublicDocRest('heroConfig/default', timeoutMs),
+      runFirestoreActiveQueryRest('heroVideos', timeoutMs),
+      fetchFirestorePublicDocRest('storeSettings/public', timeoutMs),
+      runFirestoreActiveQueryRest('categories', timeoutMs),
+      runFirestoreActiveQueryRest('products', timeoutMs),
+    ]);
+
+  let configChanged = false;
+
+  // 1. Hero Videos + Hero Playback Config
+  const heroConfigDoc = heroConfigRes.status === 'fulfilled' ? heroConfigRes.value : null;
+  const heroSlideDocs = heroSlidesRes.status === 'fulfilled' ? heroSlidesRes.value : [];
+  if (heroSlideDocs.length > 0) {
+    const parsedSlides: HeroVideoSlideConfig[] = heroSlideDocs
+      .map((d, idx) => {
+        const f = d.fields;
+        const videoSrc = typeof f.videoSrc === 'string' ? f.videoSrc.trim() : '';
+        if (!videoSrc) return null;
+        return {
+          id: d.id,
+          label: typeof f.label === 'string' && f.label.trim() ? f.label.trim() : 'Hero Slide',
+          kicker: typeof f.kicker === 'string' ? f.kicker : '',
+          headline:
+            typeof f.headline === 'string' && f.headline.trim()
+              ? f.headline.trim()
+              : 'Protect your phone with style.',
+          description: typeof f.description === 'string' ? f.description : '',
+          videoSrc,
+          posterSrc: typeof f.posterSrc === 'string' ? f.posterSrc : '',
+          posterAlt: typeof f.posterAlt === 'string' ? f.posterAlt : 'Featured phone case showcase',
+          categoryTarget:
+            typeof f.categoryTarget === 'string' && f.categoryTarget.trim()
+              ? f.categoryTarget
+              : 'All',
+          featuredProductId: typeof f.featuredProductId === 'string' ? f.featuredProductId : '',
+          startingPrice:
+            typeof f.startingPrice === 'number' && Number.isFinite(f.startingPrice)
+              ? f.startingPrice
+              : 0,
+          sortOrder:
+            typeof f.sortOrder === 'number' && Number.isFinite(f.sortOrder)
+              ? f.sortOrder
+              : idx,
+          active: f.active !== false,
+        };
+      })
+      .filter((item): item is HeroVideoSlideConfig => Boolean(item))
+      .sort((a, b) => a.sortOrder - b.sortOrder);
+
+    if (parsedSlides.length > 0) {
+      const maxSlideTs = heroSlideDocs.reduce((acc, d) => Math.max(acc, d.updateTimeMs), 0);
+      const remoteConfigTs = heroConfigDoc?.updateTimeMs || 0;
+      const firestoreHeroTs = Math.max(remoteConfigTs, maxSlideTs);
+      const sqlHeroTs =
+        typeof db.settings.heroVideos?.config?.updatedAtMs === 'number' &&
+        Number.isFinite(db.settings.heroVideos.config.updatedAtMs)
+          ? db.settings.heroVideos.config.updatedAtMs
+          : 0;
+      const hasExistingHero =
+        Boolean(db.settings.heroVideos?.slides && db.settings.heroVideos.slides.length > 0);
+
+      if (!hasExistingHero || firestoreHeroTs > sqlHeroTs) {
+        const cf = heroConfigDoc?.fields || {};
+        const rawMobile =
+          cf.mobileLayout && typeof cf.mobileLayout === 'object'
+            ? (cf.mobileLayout as Partial<HeroMobileLayoutConfig>)
+            : {};
+        const prevMobile = db.settings.heroVideos?.config?.mobileLayout || {
+          position: 'bottom-left',
+          textSize: 'xs',
+          showKicker: false,
+          showDescription: false,
+          showExploreButton: true,
+          showProductButton: false,
+          showArrows: false,
+        };
+        const mergedMobile: HeroMobileLayoutConfig = {
+          position:
+            rawMobile.position === 'center' || rawMobile.position === 'top-left' || rawMobile.position === 'bottom-left'
+              ? rawMobile.position
+              : prevMobile.position,
+          textSize:
+            rawMobile.textSize === 'xs' || rawMobile.textSize === 'sm' || rawMobile.textSize === 'md'
+              ? rawMobile.textSize
+              : prevMobile.textSize,
+          showKicker:
+            typeof rawMobile.showKicker === 'boolean' ? rawMobile.showKicker : prevMobile.showKicker,
+          showDescription:
+            typeof rawMobile.showDescription === 'boolean'
+              ? rawMobile.showDescription
+              : prevMobile.showDescription,
+          showExploreButton:
+            typeof rawMobile.showExploreButton === 'boolean'
+              ? rawMobile.showExploreButton
+              : prevMobile.showExploreButton,
+          showProductButton:
+            typeof rawMobile.showProductButton === 'boolean'
+              ? rawMobile.showProductButton
+              : prevMobile.showProductButton,
+          showArrows:
+            typeof rawMobile.showArrows === 'boolean' ? rawMobile.showArrows : prevMobile.showArrows,
+        };
+        const reqActiveId = typeof cf.activeSlideId === 'string' ? cf.activeSlideId.trim() : '';
+        const activeSlideId = parsedSlides.some((s) => s.id === reqActiveId)
+          ? reqActiveId
+          : parsedSlides.some((s) => s.id === db.settings.heroVideos?.config?.activeSlideId)
+            ? (db.settings.heroVideos?.config?.activeSlideId as string)
+            : parsedSlides[0].id;
+        const autoAdvanceSeconds =
+          typeof cf.autoAdvanceSeconds === 'number' && Number.isFinite(cf.autoAdvanceSeconds)
+            ? Math.min(30, Math.max(3, Math.round(cf.autoAdvanceSeconds)))
+            : db.settings.heroVideos?.config?.autoAdvanceSeconds || 9;
+
+        db.settings.heroVideos = {
+          slides: parsedSlides,
+          config: {
+            activeSlideId,
+            autoAdvanceSeconds,
+            mobileLayout: mergedMobile,
+            updatedAtMs: firestoreHeroTs > 0 ? firestoreHeroTs : Date.now(),
+          },
+          hiddenBuiltInVideos: db.settings.heroVideos?.hiddenBuiltInVideos || [],
+        };
+        db.settings.updatedAtMs = Math.max(db.settings.updatedAtMs || 0, firestoreHeroTs);
+        configChanged = true;
+      }
+    }
+  }
+
+  // 2. Public Store Settings
+  let settingsHydratedFromFirestore = false;
+  const settingsDoc = settingsRes.status === 'fulfilled' ? settingsRes.value : null;
+  if (settingsDoc) {
+    const sf = settingsDoc.fields;
+    const remoteTs = settingsDoc.updateTimeMs;
+    const localTs =
+      typeof db.settings.updatedAtMs === 'number' && Number.isFinite(db.settings.updatedAtMs)
+        ? db.settings.updatedAtMs
+        : 0;
+    const localDefault = areSettingsAtFactoryDefaultServer(db.settings);
+
+    if (remoteTs > localTs || (localDefault && (remoteTs > 0 || (typeof sf.storeName === 'string' && sf.storeName !== 'Classy Cases')))) {
+      const storeName =
+        typeof sf.storeName === 'string' && sf.storeName.trim()
+          ? sf.storeName.trim()
+          : db.settings.storeName;
+      const tagline = typeof sf.tagline === 'string' ? sf.tagline : db.settings.tagline;
+      const phone = typeof sf.phone === 'string' ? sf.phone : db.settings.phone;
+      const email = typeof sf.email === 'string' ? sf.email : db.settings.email;
+      const address = typeof sf.address === 'string' ? sf.address : db.settings.address;
+      const openingHours =
+        typeof sf.openingHours === 'string' ? sf.openingHours : db.settings.openingHours;
+      const shippingInsideDhaka =
+        typeof sf.shippingInsideDhaka === 'number' && Number.isFinite(sf.shippingInsideDhaka)
+          ? Math.max(0, sf.shippingInsideDhaka)
+          : db.settings.shippingInsideDhaka;
+      const shippingOutsideDhaka =
+        typeof sf.shippingOutsideDhaka === 'number' && Number.isFinite(sf.shippingOutsideDhaka)
+          ? Math.max(0, sf.shippingOutsideDhaka)
+          : db.settings.shippingOutsideDhaka;
+      const freeShippingThreshold =
+        typeof sf.freeShippingThreshold === 'number' && Number.isFinite(sf.freeShippingThreshold)
+          ? Math.max(0, sf.freeShippingThreshold)
+          : db.settings.freeShippingThreshold;
+
+      const scRaw =
+        sf.storefrontConfig && typeof sf.storefrontConfig === 'object'
+          ? (sf.storefrontConfig as Partial<StoreSettings['storefrontConfig']>)
+          : undefined;
+      const pgRaw =
+        sf.paymentGatewaysPublic && typeof sf.paymentGatewaysPublic === 'object'
+          ? (sf.paymentGatewaysPublic as Record<string, Record<string, unknown>>)
+          : undefined;
+      const msRaw =
+        sf.marketingSettings && typeof sf.marketingSettings === 'object'
+          ? (sf.marketingSettings as Record<string, unknown>)
+          : undefined;
+
+      db.settings = {
+        ...db.settings,
+        storeName,
+        tagline,
+        logoUrl: typeof sf.logoUrl === 'string' ? sf.logoUrl : db.settings.logoUrl,
+        faviconUrl: typeof sf.faviconUrl === 'string' ? sf.faviconUrl : db.settings.faviconUrl,
+        orderPrefix:
+          typeof sf.orderPrefix === 'string' ? sf.orderPrefix : db.settings.orderPrefix,
+        takePreOrders:
+          typeof sf.takePreOrders === 'boolean' ? sf.takePreOrders : db.settings.takePreOrders,
+        phone,
+        email,
+        address,
+        openingHours,
+        shippingInsideDhaka,
+        shippingOutsideDhaka,
+        freeShippingThreshold,
+        seoTitle: typeof sf.seoTitle === 'string' ? sf.seoTitle : db.settings.seoTitle,
+        seoDescription:
+          typeof sf.seoDescription === 'string' ? sf.seoDescription : db.settings.seoDescription,
+        ...(scRaw
+          ? {
+              storefrontConfig: {
+                ...(db.settings.storefrontConfig || {}),
+                ...scRaw,
+                shopPageColumns: [2, 3, 4, 5].includes(Number(scRaw.shopPageColumns))
+                  ? (Number(scRaw.shopPageColumns) as 2 | 3 | 4 | 5)
+                  : db.settings.storefrontConfig?.shopPageColumns || 5,
+                homeCustomization: mergeHomeCustomization(
+                  scRaw.homeCustomization || db.settings.storefrontConfig?.homeCustomization
+                ),
+              } as StoreSettings['storefrontConfig'],
+            }
+          : {}),
+        ...(sf.headerConfig && typeof sf.headerConfig === 'object'
+          ? {
+              headerConfig: mergeHeaderConfig(
+                sf.headerConfig as Partial<StoreSettings['headerConfig']>
+              ),
+            }
+          : {}),
+        ...(sf.footerConfig && typeof sf.footerConfig === 'object'
+          ? {
+              footerConfig: mergeFooterConfig(
+                sf.footerConfig as Partial<StoreSettings['footerConfig']>,
+                {
+                  storeName,
+                  tagline,
+                  phone,
+                  email,
+                  address,
+                  openingHours,
+                  shippingInsideDhaka,
+                  shippingOutsideDhaka,
+                  freeShippingThreshold,
+                }
+              ),
+            }
+          : {}),
+        ...(msRaw
+          ? {
+              marketingSettings: {
+                metaPixelId:
+                  typeof msRaw.metaPixelId === 'string'
+                    ? msRaw.metaPixelId
+                    : db.settings.marketingSettings?.metaPixelId || '',
+                gtmId:
+                  typeof msRaw.gtmId === 'string'
+                    ? msRaw.gtmId
+                    : db.settings.marketingSettings?.gtmId || '',
+                tiktokPixelId:
+                  typeof msRaw.tiktokPixelId === 'string'
+                    ? msRaw.tiktokPixelId
+                    : db.settings.marketingSettings?.tiktokPixelId || '',
+              },
+            }
+          : {}),
+        ...(pgRaw
+          ? {
+              paymentGateways: {
+                bkash: {
+                  ...db.settings.paymentGateways.bkash,
+                  enabled:
+                    pgRaw.bkash?.enabled !== undefined
+                      ? Boolean(pgRaw.bkash.enabled)
+                      : db.settings.paymentGateways.bkash.enabled,
+                  mode:
+                    pgRaw.bkash?.mode === 'live' || pgRaw.bkash?.mode === 'sandbox'
+                      ? pgRaw.bkash.mode
+                      : db.settings.paymentGateways.bkash.mode,
+                  logoUrl:
+                    typeof pgRaw.bkash?.logoUrl === 'string'
+                      ? pgRaw.bkash.logoUrl
+                      : db.settings.paymentGateways.bkash.logoUrl,
+                },
+                nagad: {
+                  ...db.settings.paymentGateways.nagad,
+                  enabled:
+                    pgRaw.nagad?.enabled !== undefined
+                      ? Boolean(pgRaw.nagad.enabled)
+                      : db.settings.paymentGateways.nagad.enabled,
+                  mode:
+                    pgRaw.nagad?.mode === 'live' || pgRaw.nagad?.mode === 'sandbox'
+                      ? pgRaw.nagad.mode
+                      : db.settings.paymentGateways.nagad.mode,
+                  logoUrl:
+                    typeof pgRaw.nagad?.logoUrl === 'string'
+                      ? pgRaw.nagad.logoUrl
+                      : db.settings.paymentGateways.nagad.logoUrl,
+                },
+                card: {
+                  ...db.settings.paymentGateways.card,
+                  enabled:
+                    pgRaw.card?.enabled !== undefined
+                      ? Boolean(pgRaw.card.enabled)
+                      : db.settings.paymentGateways.card.enabled,
+                  provider:
+                    typeof pgRaw.card?.provider === 'string' && pgRaw.card.provider
+                      ? pgRaw.card.provider
+                      : db.settings.paymentGateways.card.provider,
+                  mode:
+                    pgRaw.card?.mode === 'live' || pgRaw.card?.mode === 'sandbox'
+                      ? pgRaw.card.mode
+                      : db.settings.paymentGateways.card.mode,
+                  logoUrl:
+                    typeof pgRaw.card?.logoUrl === 'string'
+                      ? pgRaw.card.logoUrl
+                      : db.settings.paymentGateways.card.logoUrl,
+                },
+                cod: {
+                  ...db.settings.paymentGateways.cod,
+                  enabled:
+                    pgRaw.cod?.enabled !== undefined
+                      ? Boolean(pgRaw.cod.enabled)
+                      : db.settings.paymentGateways.cod.enabled,
+                  logoUrl:
+                    typeof pgRaw.cod?.logoUrl === 'string'
+                      ? pgRaw.cod.logoUrl
+                      : db.settings.paymentGateways.cod.logoUrl,
+                },
+              },
+            }
+          : {}),
+        updatedAtMs: Math.max(localTs, remoteTs, Date.now() > 0 ? remoteTs : 1),
+      };
+      configChanged = true;
+      settingsHydratedFromFirestore = true;
+    }
+  }
+
+  // 3. Categories
+  const categoryDocs = categoriesRes.status === 'fulfilled' ? categoriesRes.value : [];
+  if (categoryDocs.length > 0) {
+    const parsedCategories: Category[] = categoryDocs
+      .map((d, idx) => {
+        const f = d.fields;
+        const name = typeof f.name === 'string' && f.name.trim() ? f.name.trim() : 'Category';
+        const slug =
+          typeof f.slug === 'string' && f.slug.trim()
+            ? f.slug.trim()
+            : name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || d.id;
+        const bk = f.brandKey;
+        const brandKey: Category['brandKey'] =
+          bk === 'motorola' || bk === 'vivo' || bk === 'xiaomi' || bk === 'custom' ? bk : 'custom';
+        return {
+          cat: {
+            id: d.id,
+            name,
+            slug,
+            brandKey,
+            featured: f.featured !== false,
+            active: f.active !== false,
+            parentId: typeof f.parentId === 'string' ? f.parentId.trim() : '',
+            description: typeof f.description === 'string' ? f.description : '',
+            googleCategory: typeof f.googleCategory === 'string' ? f.googleCategory : '',
+            seoTitle: typeof f.seoTitle === 'string' ? f.seoTitle : '',
+            seoDescription: typeof f.seoDescription === 'string' ? f.seoDescription : '',
+            image: typeof f.image === 'string' ? f.image : '',
+            shippingClass: typeof f.shippingClass === 'string' ? f.shippingClass : 'No class',
+            isDefault: Boolean(f.isDefault),
+          } as Category,
+          sortOrder:
+            typeof f.sortOrder === 'number' && Number.isFinite(f.sortOrder) ? f.sortOrder : idx,
+        };
+      })
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((item) => item.cat);
+
+    const localCatsDefault = areCategoriesAtFactoryDefault(db.categories);
+    const remoteCatsDefault = areCategoriesAtFactoryDefault(parsedCategories);
+    const maxCatRemoteTs = categoryDocs.reduce((acc, d) => Math.max(acc, d.updateTimeMs), 0);
+    const localSettingsTs = db.settings.updatedAtMs || 0;
+
+    if (
+      (!db.categoriesModified && localCatsDefault && !remoteCatsDefault) ||
+      (settingsHydratedFromFirestore && !remoteCatsDefault) ||
+      (maxCatRemoteTs > localSettingsTs && !remoteCatsDefault && JSON.stringify(parsedCategories) !== JSON.stringify(db.categories))
+    ) {
+      db.categories = parsedCategories;
+      db.categoriesModified = true;
+      configChanged = true;
+      if (isSqlConfigured()) {
+        await trySqlWrite('hydrateCategoriesFromFirestore', () =>
+          replaceCategoriesInSql(parsedCategories, true)
+        );
+      }
+    }
+  }
+
+  // 4. Products
+  const productDocs = productsRes.status === 'fulfilled' ? productsRes.value : [];
+  if (productDocs.length > 0) {
+    const parsedProducts: Array<Product & { sortOrder: number }> = productDocs
+      .map((d, idx) => {
+        const f = d.fields;
+        const price = typeof f.price === 'number' && Number.isFinite(f.price) ? Math.max(0, f.price) : 0;
+        const originalPrice =
+          typeof f.originalPrice === 'number' && Number.isFinite(f.originalPrice)
+            ? Math.max(0, f.originalPrice)
+            : price;
+        const brandModels = Array.isArray(f.brandModels)
+          ? f.brandModels.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+          : [];
+        return {
+          id: d.id,
+          title: typeof f.title === 'string' && f.title.trim() ? f.title.trim() : 'Phone Case',
+          slug: typeof f.slug === 'string' && f.slug.trim() ? f.slug.trim() : d.id,
+          category:
+            typeof f.category === 'string' && f.category.trim() ? f.category.trim() : 'Motorola',
+          brand: typeof f.brand === 'string' ? f.brand : '',
+          alsoShowIn: Array.isArray(f.alsoShowIn)
+            ? f.alsoShowIn.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+            : [],
+          brandModels: brandModels.length > 0 ? brandModels : ['Standard Fit'],
+          variantOptions: Array.isArray(f.variantOptions)
+            ? (f.variantOptions as ProductVariantOption[])
+            : [],
+          variants: Array.isArray(f.variants) ? (f.variants as ProductVariant[]) : [],
+          price,
+          originalPrice,
+          costPrice:
+            typeof f.costPrice === 'number' && Number.isFinite(f.costPrice)
+              ? Math.max(0, f.costPrice)
+              : 0,
+          discountPercent:
+            originalPrice > price
+              ? Math.round(((originalPrice - price) / originalPrice) * 100)
+              : 0,
+          stock:
+            typeof f.stock === 'number' && Number.isFinite(f.stock)
+              ? Math.max(0, Math.floor(f.stock))
+              : 0,
+          lowStockThreshold:
+            typeof f.lowStockThreshold === 'number' && Number.isFinite(f.lowStockThreshold)
+              ? Math.max(0, Math.floor(f.lowStockThreshold))
+              : 5,
+          trackStock: f.trackStock !== false,
+          preOrderMode: (
+            f.preOrderMode === 'allow' || f.preOrderMode === 'disallow'
+              ? f.preOrderMode
+              : 'store_default'
+          ) as Product['preOrderMode'],
+          sku: typeof f.sku === 'string' ? f.sku : '',
+          image:
+            typeof f.image === 'string' && f.image.trim()
+              ? f.image.trim()
+              : '/src/assets/images/case_magsafe_frosted_gold_1795455910914.jpg',
+          galleryImages: Array.isArray(f.galleryImages)
+            ? f.galleryImages.filter((g): g is string => typeof g === 'string' && g.trim().length > 0).slice(0, 4)
+            : [],
+          shortDescription: typeof f.shortDescription === 'string' ? f.shortDescription : '',
+          description: typeof f.description === 'string' ? f.description : '',
+          requiresShipping: f.requiresShipping !== false,
+          weightKg:
+            typeof f.weightKg === 'number' && Number.isFinite(f.weightKg)
+              ? Math.max(0, f.weightKg)
+              : 0.5,
+          shippingClass: typeof f.shippingClass === 'string' ? f.shippingClass : 'No class',
+          specifications: Array.isArray(f.specifications)
+            ? (f.specifications as Product['specifications'])
+            : [],
+          customerPrompt: typeof f.customerPrompt === 'string' ? f.customerPrompt : '',
+          seoTitle: typeof f.seoTitle === 'string' ? f.seoTitle : '',
+          seoDescription: typeof f.seoDescription === 'string' ? f.seoDescription : '',
+          active: f.active !== false,
+          featured: Boolean(f.featured),
+          createdAt:
+            typeof f.createdAtIso === 'string' && f.createdAtIso
+              ? f.createdAtIso
+              : new Date().toISOString(),
+          updatedAtMs: d.updateTimeMs || undefined,
+          sortOrder:
+            typeof f.sortOrder === 'number' && Number.isFinite(f.sortOrder) ? f.sortOrder : idx,
+        };
+      })
+      .sort((a, b) => a.sortOrder - b.sortOrder);
+
+    const maxRemoteProdTs = parsedProducts.reduce(
+      (acc, p) => Math.max(acc, p.updatedAtMs || 0),
+      0
+    );
+    const maxSqlProdTs = db.products.reduce(
+      (acc, p) => Math.max(acc, p.updatedAtMs || 0),
+      0
+    );
+
+    if (!db.catalogModified || maxRemoteProdTs > maxSqlProdTs) {
+      const cleanedProducts: Product[] = parsedProducts.map(({ sortOrder: _s, ...p }) => p);
+      db.products = cleanedProducts;
+      db.catalogModified = true;
+      configChanged = true;
+      if (isSqlConfigured()) {
+        await trySqlWrite('hydrateProductsFromFirestore', () =>
+          replaceProductsInSql(cleanedProducts)
+        );
+      }
+    }
+  }
+
+  if (configChanged) {
+    if (isSqlConfigured()) {
+      await trySqlWrite('hydrateConfigFromFirestore', () =>
+        saveStoreConfigToSql({
+          settings: db.settings,
+          catalogModified: Boolean(db.catalogModified),
+          categoriesModified: Boolean(db.categoriesModified),
+        })
+      );
+    }
+    saveDatabase();
+  }
+}
+
+function maybeRefreshFromFirestoreBackground(): void {
+  const now = Date.now();
+  if (firestoreRefreshInFlight || now - lastFirestoreRefreshAt < 20_000) {
+    return;
+  }
+  firestoreRefreshInFlight = hydrateStoreFromFirestoreRest(2500)
+    .catch(() => {})
+    .finally(() => {
+      firestoreRefreshInFlight = null;
+    });
+}
 
 async function findActiveCouponInFirestoreRest(code: string): Promise<Coupon | null> {
   try {
@@ -2099,6 +2787,7 @@ async function startServer() {
 
   // Public Storefront APIs
   app.get('/api/storefront', (req, res) => {
+    maybeRefreshFromFirestoreBackground();
     res.setHeader('Cache-Control', 'no-store');
     const payload = {
       settings: sanitizeSettingsForPublic(db.settings),
@@ -2127,6 +2816,7 @@ async function startServer() {
   });
 
   app.get('/api/hero-videos', (_req, res) => {
+    maybeRefreshFromFirestoreBackground();
     res.setHeader('Cache-Control', 'no-store');
     const saved = db.settings.heroVideos;
     if (saved && Array.isArray(saved.slides) && saved.slides.length > 0) {
@@ -3961,10 +4651,9 @@ async function startServer() {
 
     if (replace && normalizedList.length > 0) {
       db.categories = normalizedList;
-      for (let idx = 0; idx < normalizedList.length; idx += 1) {
-        const cat = normalizedList[idx];
-        await trySqlWrite('syncReplaceCategory', () => upsertCategoryToSql(cat, idx));
-      }
+      await trySqlWrite('syncReplaceCategories', () =>
+        replaceCategoriesInSql(normalizedList, true)
+      );
       changed = true;
     }
 
@@ -5365,6 +6054,7 @@ async function startServer() {
   async function injectStorefrontBootstrapHtml(html: string): Promise<string> {
     try {
       await ensureStoreLoaded();
+      maybeRefreshFromFirestoreBackground();
       const bootstrap = buildPublicStorefrontBootstrap();
       const serialized = JSON.stringify(bootstrap)
         .replace(/</g, '\\u003c')

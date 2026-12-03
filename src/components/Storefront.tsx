@@ -342,10 +342,22 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
   }, [initialBootstrap, initialMeta.settings]);
 
   const initialResolvedCategories = useMemo<Category[]>(() => {
-    if (initialBootstrap?.categories && initialBootstrap.categories.length > 0) {
-      return initialBootstrap.categories;
+    const bootCats =
+      initialBootstrap?.categories && initialBootstrap.categories.length > 0
+        ? initialBootstrap.categories
+        : [];
+    const bootModified =
+      Boolean(initialBootstrap?.categoriesModified) ||
+      (bootCats.length > 0 && !areCategoriesAtFactoryDefault(bootCats));
+    const shouldPreferCached =
+      !bootModified &&
+      (hasLocalCategoriesChanges() || !areCategoriesAtFactoryDefault(initialMeta.categories)) &&
+      initialMeta.categories.length > 0 &&
+      !areCategoriesAtFactoryDefault(initialMeta.categories);
+    if (shouldPreferCached) {
+      return initialMeta.categories;
     }
-    return initialMeta.categories;
+    return bootCats.length > 0 ? bootCats : initialMeta.categories;
   }, [initialBootstrap, initialMeta.categories]);
 
   const [settings, setSettings] = useState<PublicStoreSettings | null>(initialResolvedSettings);

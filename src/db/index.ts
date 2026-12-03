@@ -6,14 +6,14 @@ declare global {
   var _postgresPool: Pool | undefined;
 }
 
-let _sqlUnavailable = false;
+let _sqlBlockedUntilMs = 0;
 
-export function markSqlUnavailable(): void {
-  _sqlUnavailable = true;
+export function markSqlUnavailable(cooldownMs = 30000): void {
+  _sqlBlockedUntilMs = Date.now() + cooldownMs;
 }
 
 export function isSqlConfigured(): boolean {
-  if (_sqlUnavailable) return false;
+  if (Date.now() < _sqlBlockedUntilMs) return false;
   return Boolean(
     process.env.SQL_HOST &&
       process.env.SQL_USER &&

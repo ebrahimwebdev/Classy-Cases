@@ -621,6 +621,54 @@ export async function deleteCategoryFromSql(categoryId: string) {
   }
 }
 
+export async function replaceCategoriesInSql(list: Category[], categoriesModified = true) {
+  try {
+    await db.transaction(async (tx) => {
+      await tx.delete(categories);
+      if (list.length > 0) {
+        const usedSlugs = new Set<string>();
+        await tx.insert(categories).values(
+          list.map((c, idx) => {
+            const baseSlug = (c.slug || c.id || `category-${idx}`)
+              .toLowerCase()
+              .replace(/[^a-z0-9-]+/g, '-')
+              .replace(/^-+|-+$/g, '') || `category-${idx}`;
+            let uniqueSlug = baseSlug;
+            let suffix = 2;
+            while (usedSlugs.has(uniqueSlug)) {
+              uniqueSlug = `${baseSlug}-${suffix++}`;
+            }
+            usedSlugs.add(uniqueSlug);
+            return {
+              id: c.id,
+              name: c.name,
+              slug: uniqueSlug,
+              brandKey: c.brandKey || 'custom',
+              featured: c.featured !== false,
+              active: c.active !== false,
+              parentId: c.parentId || '',
+              description: c.description || '',
+              googleCategory: c.googleCategory || '',
+              seoTitle: c.seoTitle || '',
+              seoDescription: c.seoDescription || '',
+              image: c.image || '',
+              shippingClass: c.shippingClass || 'No class',
+              sortOrder: idx,
+            };
+          })
+        );
+      }
+      await tx
+        .update(storeConfig)
+        .set({ categoriesModified, updatedAt: new Date() })
+        .where(eq(storeConfig.id, 1));
+    });
+  } catch (error) {
+    console.error('Database query failed in replaceCategoriesInSql:', error);
+    throw new Error('Failed to synchronize categories.', { cause: error });
+  }
+}
+
 export async function insertOrderToSql(
   o: Order,
   settings: StoreSettings,

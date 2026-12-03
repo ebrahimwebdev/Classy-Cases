@@ -2,13 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   Check,
-  Cloud,
   Film,
   Link2,
   Loader2,
   Play,
   Plus,
-  RefreshCw,
   ShieldCheck,
   Smartphone,
   Trash2,
@@ -35,7 +33,6 @@ import {
   type HeroPlaybackConfig,
   type HeroVideoSlide,
 } from '../services/heroVideoFirestore';
-import firebaseConfig from '../../firebase-applet-config.json';
 import { fetchWithTimeout, withTimeout } from '../utils/asyncTimeout';
 
 interface VideoLibraryItem {
@@ -77,36 +74,29 @@ function formatBytes(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const VERIFIED_ADMIN_EMAILS = new Set([
+  'classycases.bd@gmail.com',
+  'ibrahimzadran.info@gmail.com',
+  'mdebrahim.contact@gmail.com',
+  'official.fashionlife@gmail.com',
+]);
+
+function isVerifiedAdminGoogleUser(user: { email?: string | null; emailVerified?: boolean } | null | undefined): boolean {
+  if (!user || user.emailVerified === false || !user.email) return false;
+  return VERIFIED_ADMIN_EMAILS.has(user.email.trim().toLowerCase());
+}
+
 function formatFirestoreUiError(err: unknown): string {
-  if (!(err instanceof Error)) return 'Could not save to Firebase Firestore.';
+  if (!(err instanceof Error)) return 'Could not save hero video settings.';
   try {
     const parsed = JSON.parse(err.message) as { error?: string };
     if (parsed?.error) {
-      if (parsed.error.toLowerCase().includes('permission')) {
-        return 'Firestore permission denied. Verify you are signed in with the store owner Google account and that firestore.rules are deployed.';
-      }
       return parsed.error;
     }
   } catch {
     // Plain error message
   }
   return err.message;
-}
-
-function formatAuthUiError(err: unknown): string {
-  const code =
-    typeof err === 'object' && err && 'code' in err
-      ? String((err as { code?: unknown }).code)
-      : '';
-  const msg = err instanceof Error ? err.message : String(err || '');
-  if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
-    const host = typeof window !== 'undefined' ? window.location.hostname : '';
-    return `Google sign-in is blocked because "${host}" is not in Firebase Authorized Domains yet (Firebase Console → Project "${firebaseConfig.projectId}" → Authentication → Settings → Authorized domains). You can still upload, save, and delete hero videos right now.`;
-  }
-  if (code === 'auth/popup-closed-by-user') {
-    return 'Google sign-in popup was closed before finishing.';
-  }
-  return msg || 'Google sign-in failed.';
 }
 
 async function capturePosterBlobFromVideoSource(src: string): Promise<Blob | null> {
@@ -190,7 +180,8 @@ export function AdminHeroVideoSettings({
   products = [],
   onStatusMessage,
 }: AdminHeroVideoSettingsProps) {
-  const { user, loading: authLoading, signInWithGoogle } = useFirebaseAuth();
+  const { user, loading: authLoading } = useFirebaseAuth();
+  const isVerifiedAdminGoogle = isVerifiedAdminGoogleUser(user);
   const [slides, setSlides] = useState<HeroVideoSlide[]>(DEFAULT_HERO_VIDEO_SLIDES);
   const [selectedSlideId, setSelectedSlideId] = useState<string>(DEFAULT_HERO_VIDEO_SLIDES[0].id);
   const [heroConfig, setHeroConfig] = useState<HeroPlaybackConfig>(DEFAULT_HERO_CONFIG);
@@ -202,7 +193,6 @@ export function AdminHeroVideoSettings({
   const [uploadingVideo, setUploadingVideo] = useState(false);
   const [deletingVideoUrl, setDeletingVideoUrl] = useState<string | null>(null);
   const [savingFirestore, setSavingFirestore] = useState(false);
-  const [connectingGoogle, setConnectingGoogle] = useState(false);
   const [bannerMsg, setBannerMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [previewVideoError, setPreviewVideoError] = useState(false);
@@ -415,20 +405,6 @@ export function AdminHeroVideoSettings({
     ...(heroConfig.mobileLayout || {}),
   };
 
-  async function handleConnectGoogle() {
-    setConnectingGoogle(true);
-    setErrorMsg('');
-    try {
-      await signInWithGoogle();
-      notifySuccess('Google account connected to Firebase Firestore.');
-      await loadFirestoreHeroData();
-    } catch (err) {
-      setErrorMsg(formatAuthUiError(err));
-    } finally {
-      setConnectingGoogle(false);
-    }
-  }
-
   async function uploadPosterBlob(blob: Blob | null, baseName: string): Promise<string> {
     if (!blob || blob.size <= 0) return '';
     try {
@@ -507,7 +483,7 @@ export function AdminHeroVideoSettings({
       setSavingFirestore(false);
     }
 
-    if (savedResult && user) {
+    if (savedResult && isVerifiedAdminGoogle) {
       void withTimeout(
         seedDefaultHeroSlidesToFirestore(savedResult.nextSlides, savedResult.nextConfig),
         10000,
@@ -516,11 +492,7 @@ export function AdminHeroVideoSettings({
         .then(() => {
           setHasFirestoreDocs(true);
         })
-        .catch((fsErr) => {
-          setErrorMsg(
-            `Saved on store server, but Firestore sync failed: ${formatFirestoreUiError(fsErr)}`
-          );
-        });
+        .catch(() => {});
     }
   }
 
@@ -688,33 +660,6 @@ export function AdminHeroVideoSettings({
     );
   }
 
-  async function handleSyncAllSlidesToFirestore() {
-    setErrorMsg('');
-    setSavingFirestore(true);
-    try {
-      await persistToBackend(slides, heroConfig);
-      if (!user) {
-        notifySuccess('Saved all hero slides to store server.');
-        return;
-      }
-      await withTimeout(
-        seedDefaultHeroSlidesToFirestore(slides, heroConfig),
-        15000,
-        'Hero Firestore sync'
-      );
-      setHasFirestoreDocs(true);
-      notifySuccess('All hero slides and settings synced to Firebase Firestore.');
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        setErrorMsg('Sync request timed out. Please try again.');
-      } else {
-        setErrorMsg(formatFirestoreUiError(err));
-      }
-    } finally {
-      setSavingFirestore(false);
-    }
-  }
-
   function handleAddNewSlide() {
     const index = slides.length + 1;
     const newId = sanitizeSlideId(`hero-slide-${Date.now().toString().slice(-5)}`);
@@ -778,7 +723,7 @@ export function AdminHeroVideoSettings({
       setSavingFirestore(false);
     }
 
-    if (deletedOnBackend && user && hasFirestoreDocs) {
+    if (deletedOnBackend && isVerifiedAdminGoogle && hasFirestoreDocs) {
       void withTimeout(
         (async () => {
           await deleteHeroVideoSlideFromFirestore(slideId);
@@ -788,11 +733,7 @@ export function AdminHeroVideoSettings({
         })(),
         10000,
         'Hero slide Firestore delete'
-      ).catch((fsErr) => {
-        setErrorMsg(
-          `Deleted on store server, but Firestore sync failed: ${formatFirestoreUiError(fsErr)}`
-        );
-      });
+      ).catch(() => {});
     }
   }
 
@@ -846,7 +787,7 @@ export function AdminHeroVideoSettings({
           }
           setHeroConfig(nextConfig);
           await persistToBackend(nextSlides, nextConfig);
-          if (user && hasFirestoreDocs) {
+          if (isVerifiedAdminGoogle && hasFirestoreDocs) {
             void withTimeout(
               seedDefaultHeroSlidesToFirestore(nextSlides, nextConfig),
               10000,
@@ -876,7 +817,7 @@ export function AdminHeroVideoSettings({
             setSelectedSlideId(updatedSlide.id);
             setHeroConfig(nextConfig);
             await persistToBackend(nextSlides, nextConfig);
-            if (user && hasFirestoreDocs) {
+            if (isVerifiedAdminGoogle && hasFirestoreDocs) {
               void withTimeout(
                 seedDefaultHeroSlidesToFirestore(nextSlides, nextConfig),
                 10000,
@@ -973,7 +914,7 @@ export function AdminHeroVideoSettings({
       setSavingFirestore(false);
     }
 
-    if (savedNext && user) {
+    if (savedNext && isVerifiedAdminGoogle) {
       void withTimeout(
         seedDefaultHeroSlidesToFirestore(savedNext.nextSlides, savedNext.nextConfig),
         10000,
@@ -995,56 +936,26 @@ export function AdminHeroVideoSettings({
 
   return (
     <div className="space-y-5">
-      {/* Firebase Firestore Status & Auth Bar */}
+      {/* Direct Auto-Save Info Bar */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-start gap-3">
-          <div className="w-9 h-9 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-            <Cloud className="w-4 h-4" />
+          <div className="w-9 h-9 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-4 h-4" />
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 Hero Video Storage
               </h2>
-              <span
-                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                  hasFirestoreDocs
-                    ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                    : hasServerDocs
-                      ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
-                      : 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                }`}
-              >
-                {hasFirestoreDocs
-                  ? 'Synced with Cloud'
-                  : hasServerDocs
-                    ? 'Saved on Store Server'
-                    : 'Using Default Templates'}
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                Direct Auto-Save Active
               </span>
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              Changes save directly to your store server and update the storefront hero banner.
+              Changes save directly to your store database and update the storefront hero banner immediately.
             </p>
           </div>
         </div>
-
-        {user && (
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleSyncAllSlidesToFirestore}
-              disabled={savingFirestore}
-              className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800/70 inline-flex items-center gap-1.5 disabled:opacity-60"
-            >
-              {savingFirestore ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <RefreshCw className="w-3.5 h-3.5" />
-              )}
-              <span>Sync All Slides to Firestore</span>
-            </button>
-          </div>
-        )}
       </div>
 
       {bannerMsg && (
@@ -1332,7 +1243,7 @@ export function AdminHeroVideoSettings({
                   ) : (
                     <Check className="w-3.5 h-3.5" />
                   )}
-                  <span>{user ? 'Save & Sync Firestore' : 'Save Hero Settings'}</span>
+                  <span>Save Hero Settings</span>
                 </button>
               </div>
             </div>
@@ -1688,7 +1599,7 @@ export function AdminHeroVideoSettings({
                 ) : (
                   <Check className="w-3.5 h-3.5" />
                 )}
-                <span>{user ? 'Save & Sync Firestore' : 'Save Hero Settings'}</span>
+                <span>Save Hero Settings</span>
               </button>
             </div>
           </div>

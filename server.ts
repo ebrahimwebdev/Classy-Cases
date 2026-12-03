@@ -3117,12 +3117,16 @@ async function startServer() {
       const existingUser = isSqlConfigured() ? await getUserByUid(decoded.uid) : null;
       const storeOwnerEmail = (db.settings.email || '').trim().toLowerCase();
 
+      const isVerifiedStoreOwnerEmail = Boolean(
+        decoded.email_verified && email && storeOwnerEmail && email === storeOwnerEmail
+      );
+
       const isAuthorized =
         isVerifiedBootstrappedAdmin ||
         existingUser?.role === 'admin' ||
+        isVerifiedStoreOwnerEmail ||
         (db.adminOwnerUid && db.adminOwnerUid === decoded.uid) ||
-        (!db.adminOwnerUid &&
-          (!db.adminAuth || (email && storeOwnerEmail && email === storeOwnerEmail)));
+        (!db.adminOwnerUid && !db.adminAuth);
 
       if (!isAuthorized) {
         res.status(403).json({
@@ -3258,9 +3262,13 @@ async function startServer() {
       });
 
     try {
-      await trySqlWrite('replaceProductsInSql', () => replaceProductsInSql(sanitized));
       db.products = sanitized;
       db.catalogModified = true;
+      db.settings.updatedAtMs = Math.max(Date.now(), db.settings.updatedAtMs || 0);
+      await trySqlWrite('replaceProductsInSql', async () => {
+        await replaceProductsInSql(sanitized);
+        await saveStoreConfigToSql({ catalogModified: true, settings: db.settings });
+      });
       saveDatabase();
       res.json({ products: db.products, catalogModified: true });
     } catch (err) {
@@ -3398,9 +3406,10 @@ async function startServer() {
       updatedAtMs: Date.now(),
     };
     try {
+      db.settings.updatedAtMs = Math.max(Date.now(), db.settings.updatedAtMs || 0);
       await trySqlWrite('createProduct', async () => {
         await upsertProductToSql(product, 0);
-        await saveStoreConfigToSql({ catalogModified: true });
+        await saveStoreConfigToSql({ catalogModified: true, settings: db.settings });
       });
       db.products.unshift(product);
       db.catalogModified = true;
@@ -3586,9 +3595,10 @@ async function startServer() {
     product.updatedAtMs = Date.now();
 
     try {
+      db.settings.updatedAtMs = Math.max(Date.now(), db.settings.updatedAtMs || 0);
       await trySqlWrite('updateProduct', async () => {
         await upsertProductToSql(product, isUpsertNew ? 0 : undefined);
-        await saveStoreConfigToSql({ catalogModified: true });
+        await saveStoreConfigToSql({ catalogModified: true, settings: db.settings });
       });
       if (isUpsertNew) {
         db.products.unshift(product);
@@ -3608,9 +3618,10 @@ async function startServer() {
       return;
     }
     try {
+      db.settings.updatedAtMs = Math.max(Date.now(), db.settings.updatedAtMs || 0);
       await trySqlWrite('deleteProduct', async () => {
         await deleteProductFromSql(req.params.id);
-        await saveStoreConfigToSql({ catalogModified: true });
+        await saveStoreConfigToSql({ catalogModified: true, settings: db.settings });
       });
       db.products.splice(idx, 1);
       db.catalogModified = true;
@@ -3667,9 +3678,10 @@ async function startServer() {
       shippingClass: typeof body.shippingClass === 'string' ? body.shippingClass.trim() : 'No class',
     };
     try {
+      db.settings.updatedAtMs = Math.max(Date.now(), db.settings.updatedAtMs || 0);
       await trySqlWrite('createCategory', async () => {
         await upsertCategoryToSql(category, db.categories.length);
-        await saveStoreConfigToSql({ categoriesModified: true });
+        await saveStoreConfigToSql({ categoriesModified: true, settings: db.settings });
       });
       db.categories.push(category);
       db.categoriesModified = true;
@@ -3711,9 +3723,10 @@ async function startServer() {
     try {
       db.categories = nextList;
       db.categoriesModified = true;
+      db.settings.updatedAtMs = Math.max(Date.now(), db.settings.updatedAtMs || 0);
       await trySqlWrite('reorderCategories', async () => {
         await reorderCategoriesInSql(nextList.map((c) => c.id));
-        await saveStoreConfigToSql({ categoriesModified: true });
+        await saveStoreConfigToSql({ categoriesModified: true, settings: db.settings });
       });
       saveDatabase();
       res.json({ categories: db.categories });
@@ -3801,9 +3814,10 @@ async function startServer() {
       if (isUpsertNew) {
         db.categories.push(category);
       }
+      db.settings.updatedAtMs = Math.max(Date.now(), db.settings.updatedAtMs || 0);
       await trySqlWrite('updateCategory', async () => {
         await upsertCategoryToSql(category, isUpsertNew ? db.categories.length - 1 : undefined);
-        await saveStoreConfigToSql({ categoriesModified: true });
+        await saveStoreConfigToSql({ categoriesModified: true, settings: db.settings });
       });
       db.categoriesModified = true;
       saveDatabase();
@@ -3829,12 +3843,13 @@ async function startServer() {
           reparented.push(child);
         }
       }
+      db.settings.updatedAtMs = Math.max(Date.now(), db.settings.updatedAtMs || 0);
       await trySqlWrite('deleteCategory', async () => {
         await deleteCategoryFromSql(deletedId);
         for (const child of reparented) {
           await upsertCategoryToSql(child);
         }
-        await saveStoreConfigToSql({ categoriesModified: true });
+        await saveStoreConfigToSql({ categoriesModified: true, settings: db.settings });
       });
       db.categoriesModified = true;
       saveDatabase();
@@ -3920,8 +3935,9 @@ async function startServer() {
 
     if (changed) {
       db.categoriesModified = true;
+      db.settings.updatedAtMs = Math.max(Date.now(), db.settings.updatedAtMs || 0);
       await trySqlWrite('markCategoriesModified', () =>
-        saveStoreConfigToSql({ categoriesModified: true })
+        saveStoreConfigToSql({ categoriesModified: true, settings: db.settings })
       );
       saveDatabase();
     }

@@ -10,7 +10,6 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  Cloud,
   CloudUpload,
   CornerDownRight,
   FolderPlus,
@@ -24,7 +23,6 @@ import {
   Package,
   Plus,
   Printer,
-  RefreshCw,
   Search,
   ShieldCheck,
   SlidersHorizontal,
@@ -36,7 +34,6 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { useFirebaseAuth } from '../context/FirebaseAuthContext';
 import { formatTaka } from '../models/phoneCase';
 import type { Category, Product } from '../types';
 import {
@@ -94,7 +91,6 @@ interface AdminInventoryCatalogViewsProps {
   onReorderCategories?: (nextCategories: Category[]) => Promise<void>;
   onAssignProductsToCategory?: (category: Category, selectedProductIds: string[]) => Promise<void>;
   onNewProductInCategory?: (category: Category) => void;
-  onSyncCategoriesToFirestore?: () => Promise<void>;
   onCreateProduct: (payload: ProductEditorPayload) => Promise<void>;
   onEditProduct: (product: Product) => void;
 }
@@ -194,15 +190,12 @@ export function AdminInventoryCatalogViews({
   onReorderCategories,
   onAssignProductsToCategory,
   onNewProductInCategory,
-  onSyncCategoriesToFirestore,
   onCreateProduct,
   onEditProduct,
 }: AdminInventoryCatalogViewsProps) {
-  const { user: firebaseUser } = useFirebaseAuth();
   const [allCategoriesEnabled, setAllCategoriesEnabled] = useState(true);
   const [catActionError, setCatActionError] = useState('');
   const [catSyncMsg, setCatSyncMsg] = useState('');
-  const [syncingFirestoreCats, setSyncingFirestoreCats] = useState(false);
   const [togglingCatId, setTogglingCatId] = useState<string | null>(null);
   const [deletingCatId, setDeletingCatId] = useState<string | null>(null);
   const [reorderingCats, setReorderingCats] = useState(false);
@@ -490,25 +483,6 @@ export function AdminInventoryCatalogViews({
       setCatActionError(formatCategoryActionError(err, 'Failed to delete category.'));
     } finally {
       setDeletingCatId(null);
-    }
-  }
-
-  async function handleSyncCategoriesClick() {
-    if (!onSyncCategoriesToFirestore) return;
-    setCatActionError('');
-    setCatSyncMsg('');
-    setSyncingFirestoreCats(true);
-    try {
-      await onSyncCategoriesToFirestore();
-      setCatSyncMsg(
-        `Synced ${categories.length} ${categories.length === 1 ? 'category' : 'categories'} & sub-categories to Firestore.`
-      );
-    } catch (err) {
-      setCatActionError(
-        formatCategoryActionError(err, 'Failed to sync categories to Firestore.')
-      );
-    } finally {
-      setSyncingFirestoreCats(false);
     }
   }
 
@@ -813,50 +787,6 @@ export function AdminInventoryCatalogViews({
             </button>
           </div>
         </div>
-
-        {/* Firestore Storage Status & Sync Bar (only shown if Google Firebase session is active) */}
-        {onSyncCategoriesToFirestore && firebaseUser && (
-          <div className="px-4 py-3 rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
-            <div className="flex items-center gap-2.5 text-xs">
-              <div
-                className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                  firebaseUser
-                    ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                    : 'bg-amber-50 dark:bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                }`}
-              >
-                <Cloud className="w-4 h-4" />
-              </div>
-              <div>
-                <div className="font-semibold text-slate-900 dark:text-slate-100">
-                  {firebaseUser
-                    ? `Firestore Connected (${firebaseUser.email || 'Google Admin'})`
-                    : 'Firestore Sync Ready'}
-                </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {firebaseUser
-                    ? 'New brands and sub-categories are automatically saved to Firestore.'
-                    : 'Connect your Google account to sync all brands and sub-categories directly to Firestore.'}
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              disabled={syncingFirestoreCats}
-              onClick={handleSyncCategoriesClick}
-              className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
-            >
-              {syncingFirestoreCats ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <RefreshCw className="w-3.5 h-3.5" />
-              )}
-              <span>
-                {firebaseUser ? 'Sync All to Firestore' : 'Connect Google & Sync to Firestore'}
-              </span>
-            </button>
-          </div>
-        )}
 
         {catSyncMsg && (
           <div className="px-4 py-2.5 rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs flex items-center justify-between gap-2">

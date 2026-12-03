@@ -571,9 +571,7 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
 
         const useFirestoreCategories =
           firestoreCategories.length > 0 &&
-          (resolvedServerCategories.length === 0 ||
-            shouldUseRemoteSettings ||
-            !serverCategoriesModified);
+          (resolvedServerCategories.length === 0 || !serverCategoriesModified);
         const nextCategories = useFirestoreCategories
           ? firestoreCategories
           : resolvedServerCategories;
@@ -594,7 +592,7 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
 
         const maxServerProdTs = resolvedServerProducts.reduce(
           (max, p) => Math.max(max, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
-          0
+          currentTs
         );
         const maxLocalCachedProdTs = hasLocalCatalogChanges()
           ? persistedProducts.reduce(

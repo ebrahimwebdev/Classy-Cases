@@ -200,6 +200,24 @@ const PRESET_PRODUCT_IMAGES = [
   { label: 'Crystal Clear MagSafe Armor', url: '/src/assets/images/case_crystal_clear_vivo_1795455912579.jpg' },
 ];
 
+const VERIFIED_ADMIN_EMAILS = new Set([
+  'classycases.bd@gmail.com',
+  'ibrahimzadran.info@gmail.com',
+  'mdebrahim.contact@gmail.com',
+  'official.fashionlife@gmail.com',
+]);
+
+function isVerifiedAdminFirebaseUser(
+  user: { email?: string | null; emailVerified?: boolean } | null | undefined,
+  storeOwnerEmail?: string | null
+): boolean {
+  if (!user || user.emailVerified === false || !user.email) return false;
+  const email = user.email.trim().toLowerCase();
+  if (VERIFIED_ADMIN_EMAILS.has(email)) return true;
+  const owner = (storeOwnerEmail || '').trim().toLowerCase();
+  return Boolean(owner && email === owner);
+}
+
 export function AdminDashboard({
   adminToken,
   onAdminTokenChange,
@@ -258,15 +276,6 @@ export function AdminDashboard({
   const [savingHomeReviews, setSavingHomeReviews] = useState(false);
   const [dataLoading, setDataLoading] = useState(false);
   const [overviewError, setOverviewError] = useState('');
-
-  // Firebase Cloud Sync status for Settings, Products & Categories
-  const [cloudSyncStatus, setCloudSyncStatus] = useState<
-    'idle' | 'syncing' | 'synced' | 'needs_google' | 'pending' | 'failed'
-  >(() => (hasPendingSettingsSync() || hasLocalCatalogChanges() ? 'pending' : 'needs_google'));
-  const [cloudSyncError, setCloudSyncError] = useState('');
-  const [cloudLastSyncedAt, setCloudLastSyncedAt] = useState<string | null>(null);
-  const [cloudSyncBannerOpen, setCloudSyncBannerOpen] = useState(false);
-  const [copiedSyncDomain, setCopiedSyncDomain] = useState(false);
 
   // Interactive Dashboard filters
   const [hourlyMode, setHourlyMode] = useState<'Combined' | 'Today' | 'Yesterday'>('Combined');
@@ -428,39 +437,6 @@ export function AdminDashboard({
     } catch {
       // ignore storage quota errors
     }
-  }
-
-  function formatCloudSyncError(err: unknown): string {
-    const raw = err instanceof Error ? err.message : String(err || 'Cloud sync failed.');
-    if (raw.startsWith('{')) {
-      try {
-        const parsed = JSON.parse(raw) as {
-          error?: string;
-          path?: string | null;
-          operationType?: string;
-          authInfo?: { email?: string | null; emailVerified?: boolean | null };
-        };
-        if (parsed.error) {
-          const base = parsed.error;
-          if (base.includes('Missing or insufficient permissions') || base.includes('permission-denied')) {
-            const pathPart = parsed.path ? ` on "${parsed.path}"` : '';
-            const emailPart = parsed.authInfo?.email ? ` (signed in as ${parsed.authInfo.email})` : '';
-            return `Firestore rejected the ${parsed.operationType || 'write'}${pathPart}${emailPart} (permission-denied). Your store edits are still saved on the store server; verify firestore.rules are deployed and you are signed in with your Google admin email.`;
-          }
-          return formatCloudSyncError(base);
-        }
-      } catch {
-        // fallback to string checks below
-      }
-    }
-    if (raw.includes('API_KEY_INVALID') || raw.includes('api-key-not-valid')) {
-      return 'Firebase API key in config is invalid or unauthorized for Cloud Sync. Your store edits still save to the store server and browser cache.';
-    }
-    if (raw.includes('Missing or insufficient permissions') || raw.includes('permission-denied')) {
-      const emailPart = auth.currentUser?.email ? ` (signed in as ${auth.currentUser.email})` : ' (not signed into Google)';
-      return `Firestore rejected the write${emailPart} (permission-denied). Your store edits are still saved on the store server; verify firestore.rules and your Google admin email for cloud sync.`;
-    }
-    return formatFirebaseAuthError(err);
   }
 
   async function fetchOverview(token: string, options?: { markLocalChanges?: boolean }) {
@@ -654,11 +630,11 @@ export function AdminDashboard({
       setExpenses(mergedExpenses);
       setReviews(mergedReviews);
 
-      // 3) Reconcile Categories, Settings, Products, Orders, Coupons, Expenses, Reviews & Subscribers with Firebase Firestore
-      if (auth.currentUser) {
-        setCloudSyncStatus('syncing');
-        setCloudSyncError('');
-        let firstSyncError: unknown = null;
+      // 3) Silent background Firestore mirror only when a verified Admin Google account is active
+      if (
+        auth.currentUser &&
+        isVerifiedAdminFirebaseUser(auth.currentUser, effectiveSettings?.email || settings?.email)
+      ) {
         let analyticsNeedsRefresh = false;
         try {
           const [
@@ -688,47 +664,42 @@ export function AdminDashboard({
           if (firestoreCategoriesRes.status === 'fulfilled') {
             try {
               const firestoreCategories = firestoreCategoriesRes.value;
-              if (firestoreCategories.length > 0) {
-                const serverIds = new Set(serverCategories.map((c) => c.id));
-                const missingOnServer = firestoreCategories.filter((c) => !serverIds.has(c.id));
-                const shouldReplaceDefaults = !serverCatsModified && !hasLocalCategoriesChanges();
-                if (shouldReplaceDefaults || missingOnServer.length > 0) {
-                  const syncRes = await fetchWithTimeout(
-                    '/api/admin/categories/sync',
-                    {
-                      method: 'POST',
-                      credentials: 'same-origin',
-                      headers: {
-                        'Content-Type': 'application/json',
-                        'X-Requested-With': 'XMLHttpRequest',
-                        Authorization: `Bearer ${token}`,
-                      },
-                      body: JSON.stringify({
-                        categories: firestoreCategories,
-                        ...(shouldReplaceDefaults ? { replace: true } : {}),
-                      }),
+              const shouldReplaceDefaults =
+                !serverCatsModified && !hasLocalCategoriesChanges();
+              if (firestoreCategories.length > 0 && shouldReplaceDefaults) {
+                const syncRes = await fetchWithTimeout(
+                  '/api/admin/categories/sync',
+                  {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      'X-Requested-With': 'XMLHttpRequest',
+                      Authorization: `Bearer ${token}`,
                     },
-                    15000
-                  );
-                  if (syncRes.ok) {
-                    const syncData = await syncRes.json().catch(() => ({}));
-                    if (Array.isArray(syncData.categories)) {
-                      mergedCategories = syncData.categories;
-                    }
+                    body: JSON.stringify({
+                      categories: firestoreCategories,
+                      replace: true,
+                    }),
+                  },
+                  15000
+                );
+                if (syncRes.ok) {
+                  const syncData = await syncRes.json().catch(() => ({}));
+                  if (Array.isArray(syncData.categories)) {
+                    mergedCategories = syncData.categories;
                   }
                 }
-              } else if (serverCategories.length > 0) {
+              } else if (mergedCategories.length > 0) {
                 await withTimeout(
-                  syncCategoriesToFirestore(serverCategories),
+                  syncCategoriesToFirestore(mergedCategories),
                   12000,
                   'Category Cloud Sync'
                 );
               }
-            } catch (catSyncErr) {
-              if (!firstSyncError) firstSyncError = catSyncErr;
+            } catch {
+              // Non-fatal: Cloud SQL categories are already saved
             }
-          } else if (!firstSyncError) {
-            firstSyncError = firestoreCategoriesRes.reason;
           }
 
           if (firestoreSettingsRes.status === 'fulfilled' && effectiveSettings) {
@@ -783,11 +754,9 @@ export function AdminDashboard({
                   );
                 }
               }
-            } catch (settingsSyncErr) {
-              if (!firstSyncError) firstSyncError = settingsSyncErr;
+            } catch {
+              // Non-fatal: Cloud SQL settings are already saved
             }
-          } else if (firestoreSettingsRes.status === 'rejected' && !firstSyncError) {
-            firstSyncError = firestoreSettingsRes.reason;
           }
 
           if (firestoreProductsRes.status === 'fulfilled') {
@@ -812,10 +781,12 @@ export function AdminDashboard({
                 Boolean(data.catalogModified || hasLocalCatalogChanges()) &&
                 remoteProducts.some((rp) => !localIds.has(rp.id));
 
+              const serverSettingsTs = effectiveSettings?.updatedAtMs || 0;
+              const effectiveLocalProdTs = Math.max(maxLocalProdTs, serverSettingsTs);
               const shouldPullFirestoreProducts =
                 remoteProducts.length > 0 &&
                 ((!data.catalogModified && !hasLocalCatalogChanges()) ||
-                  maxRemoteProdTs > maxLocalProdTs);
+                  maxRemoteProdTs > effectiveLocalProdTs);
 
               if (shouldPullFirestoreProducts) {
                 // Keep any brand-new local product edited more recently than remote snapshot
@@ -869,11 +840,9 @@ export function AdminDashboard({
                   'Product Cloud Sync'
                 );
               }
-            } catch (prodSyncErr) {
-              if (!firstSyncError) firstSyncError = prodSyncErr;
+            } catch {
+              // Non-fatal: Cloud SQL products are already saved
             }
-          } else if (!firstSyncError) {
-            firstSyncError = firestoreProductsRes.reason;
           }
 
           if (firestoreOrdersRes.status === 'fulfilled') {
@@ -928,22 +897,15 @@ export function AdminDashboard({
                   'Orders Cloud Sync'
                 );
               }
-            } catch (ordSyncErr) {
-              if (!firstSyncError) firstSyncError = ordSyncErr;
+            } catch {
+              // Non-fatal: Cloud SQL orders are authoritative
             }
-          } else if (!firstSyncError) {
-            firstSyncError = firestoreOrdersRes.reason;
           }
 
           if (firestoreCouponsRes.status === 'fulfilled') {
             try {
               const remoteCoupons = firestoreCouponsRes.value;
-              const serverCodes = new Set(mergedCoupons.map((c) => c.code.trim().toUpperCase()));
-              const serverIds = new Set(mergedCoupons.map((c) => c.id));
-              const missingOnServer = remoteCoupons.filter(
-                (c) => !serverIds.has(c.id) && !serverCodes.has(c.code.trim().toUpperCase())
-              );
-              if (missingOnServer.length > 0) {
+              if (mergedCoupons.length === 0 && !effectiveSettings?.updatedAtMs && remoteCoupons.length > 0) {
                 const coupSyncRes = await fetchWithTimeout(
                   '/api/admin/coupons/sync',
                   {
@@ -954,7 +916,7 @@ export function AdminDashboard({
                       'X-Requested-With': 'XMLHttpRequest',
                       Authorization: `Bearer ${token}`,
                     },
-                    body: JSON.stringify({ coupons: missingOnServer }),
+                    body: JSON.stringify({ coupons: remoteCoupons }),
                   },
                   15000
                 ).catch(() => null);
@@ -964,32 +926,29 @@ export function AdminDashboard({
                     mergedCoupons = coupData.coupons as Coupon[];
                   }
                 }
-              }
-              const remoteCodes = new Set(remoteCoupons.map((c) => c.code.trim().toUpperCase()));
-              const remoteIds = new Set(remoteCoupons.map((c) => c.id));
-              const missingInFirestore = mergedCoupons.filter(
-                (c) => !remoteIds.has(c.id) && !remoteCodes.has(c.code.trim().toUpperCase())
-              );
-              if (missingInFirestore.length > 0) {
-                await withTimeout(
-                  syncCouponsBatchToFirestore(missingInFirestore),
-                  12000,
-                  'Coupons Cloud Sync'
+              } else if (mergedCoupons.length > 0) {
+                const remoteCodes = new Set(remoteCoupons.map((c) => c.code.trim().toUpperCase()));
+                const remoteIds = new Set(remoteCoupons.map((c) => c.id));
+                const missingInFirestore = mergedCoupons.filter(
+                  (c) => !remoteIds.has(c.id) && !remoteCodes.has(c.code.trim().toUpperCase())
                 );
+                if (missingInFirestore.length > 0) {
+                  await withTimeout(
+                    syncCouponsBatchToFirestore(missingInFirestore),
+                    12000,
+                    'Coupons Cloud Sync'
+                  );
+                }
               }
-            } catch (coupSyncErr) {
-              if (!firstSyncError) firstSyncError = coupSyncErr;
+            } catch {
+              // Non-fatal
             }
-          } else if (!firstSyncError) {
-            firstSyncError = firestoreCouponsRes.reason;
           }
 
           if (firestoreExpensesRes.status === 'fulfilled') {
             try {
               const remoteExpenses = firestoreExpensesRes.value;
-              const serverIds = new Set(mergedExpenses.map((e) => e.id));
-              const missingOnServer = remoteExpenses.filter((e) => !serverIds.has(e.id));
-              if (missingOnServer.length > 0) {
+              if (mergedExpenses.length === 0 && !effectiveSettings?.updatedAtMs && remoteExpenses.length > 0) {
                 const expSyncRes = await fetchWithTimeout(
                   '/api/admin/expenses/sync',
                   {
@@ -1000,7 +959,7 @@ export function AdminDashboard({
                       'X-Requested-With': 'XMLHttpRequest',
                       Authorization: `Bearer ${token}`,
                     },
-                    body: JSON.stringify({ expenses: missingOnServer }),
+                    body: JSON.stringify({ expenses: remoteExpenses }),
                   },
                   15000
                 ).catch(() => null);
@@ -1011,29 +970,33 @@ export function AdminDashboard({
                     analyticsNeedsRefresh = true;
                   }
                 }
+              } else if (mergedExpenses.length > 0) {
+                const remoteIds = new Set(remoteExpenses.map((e) => e.id));
+                const missingInFirestore = mergedExpenses.filter((e) => !remoteIds.has(e.id));
+                if (missingInFirestore.length > 0) {
+                  await withTimeout(
+                    syncExpensesBatchToFirestore(missingInFirestore),
+                    12000,
+                    'Expenses Cloud Sync'
+                  );
+                }
               }
-              const remoteIds = new Set(remoteExpenses.map((e) => e.id));
-              const missingInFirestore = mergedExpenses.filter((e) => !remoteIds.has(e.id));
-              if (missingInFirestore.length > 0) {
-                await withTimeout(
-                  syncExpensesBatchToFirestore(missingInFirestore),
-                  12000,
-                  'Expenses Cloud Sync'
-                );
-              }
-            } catch (expSyncErr) {
-              if (!firstSyncError) firstSyncError = expSyncErr;
+            } catch {
+              // Non-fatal
             }
-          } else if (!firstSyncError) {
-            firstSyncError = firestoreExpensesRes.reason;
           }
 
           if (firestoreReviewsRes.status === 'fulfilled') {
             try {
               const remoteReviews = firestoreReviewsRes.value;
               const serverIds = new Set(mergedReviews.map((r) => r.id));
-              const missingOnServer = remoteReviews.filter((r) => !serverIds.has(r.id));
-              if (missingOnServer.length > 0) {
+              const cutoffMs = effectiveSettings?.updatedAtMs || 0;
+              const newerRemoteReviews = remoteReviews.filter(
+                (r) =>
+                  !serverIds.has(r.id) &&
+                  (!cutoffMs || (new Date(r.createdAt || 0).getTime() || 0) > cutoffMs)
+              );
+              if (newerRemoteReviews.length > 0) {
                 const revSyncRes = await fetchWithTimeout(
                   '/api/admin/reviews/sync',
                   {
@@ -1044,7 +1007,7 @@ export function AdminDashboard({
                       'X-Requested-With': 'XMLHttpRequest',
                       Authorization: `Bearer ${token}`,
                     },
-                    body: JSON.stringify({ reviews: missingOnServer }),
+                    body: JSON.stringify({ reviews: newerRemoteReviews }),
                   },
                   15000
                 ).catch(() => null);
@@ -1055,32 +1018,26 @@ export function AdminDashboard({
                   }
                 }
               }
-              const remoteIds = new Set(remoteReviews.map((r) => r.id));
-              const missingInFirestore = mergedReviews.filter((r) => !remoteIds.has(r.id));
-              if (missingInFirestore.length > 0) {
-                await withTimeout(
-                  syncReviewsBatchToFirestore(missingInFirestore),
-                  12000,
-                  'Reviews Cloud Sync'
-                );
+              if (mergedReviews.length > 0) {
+                const remoteIds = new Set(remoteReviews.map((r) => r.id));
+                const missingInFirestore = mergedReviews.filter((r) => !remoteIds.has(r.id));
+                if (missingInFirestore.length > 0) {
+                  await withTimeout(
+                    syncReviewsBatchToFirestore(missingInFirestore),
+                    12000,
+                    'Reviews Cloud Sync'
+                  );
+                }
               }
-            } catch (revSyncErr) {
-              if (!firstSyncError) firstSyncError = revSyncErr;
+            } catch {
+              // Non-fatal
             }
-          } else if (!firstSyncError) {
-            firstSyncError = firestoreReviewsRes.reason;
           }
 
           if (firestoreSubscribersRes.status === 'fulfilled') {
             try {
               const remoteSubscribers = firestoreSubscribersRes.value;
-              const serverEmails = new Set(
-                mergedSubscribers.map((s) => s.email.trim().toLowerCase())
-              );
-              const missingOnServer = remoteSubscribers.filter(
-                (s) => s.email && !serverEmails.has(s.email.trim().toLowerCase())
-              );
-              if (missingOnServer.length > 0) {
+              if (mergedSubscribers.length === 0 && !effectiveSettings?.updatedAtMs && remoteSubscribers.length > 0) {
                 const subSyncRes = await fetchWithTimeout(
                   '/api/admin/subscribers/sync',
                   {
@@ -1091,7 +1048,7 @@ export function AdminDashboard({
                       'X-Requested-With': 'XMLHttpRequest',
                       Authorization: `Bearer ${token}`,
                     },
-                    body: JSON.stringify({ subscribers: missingOnServer }),
+                    body: JSON.stringify({ subscribers: remoteSubscribers }),
                   },
                   15000
                 ).catch(() => null);
@@ -1101,25 +1058,24 @@ export function AdminDashboard({
                     mergedSubscribers = subData.subscribers as Subscriber[];
                   }
                 }
-              }
-              const remoteEmails = new Set(
-                remoteSubscribers.map((s) => s.email.trim().toLowerCase())
-              );
-              const missingInFirestore = mergedSubscribers.filter(
-                (s) => s.email && !remoteEmails.has(s.email.trim().toLowerCase())
-              );
-              if (missingInFirestore.length > 0) {
-                await withTimeout(
-                  syncSubscribersBatchToFirestore(missingInFirestore),
-                  12000,
-                  'Subscribers Cloud Sync'
+              } else if (mergedSubscribers.length > 0) {
+                const remoteEmails = new Set(
+                  remoteSubscribers.map((s) => s.email.trim().toLowerCase())
                 );
+                const missingInFirestore = mergedSubscribers.filter(
+                  (s) => s.email && !remoteEmails.has(s.email.trim().toLowerCase())
+                );
+                if (missingInFirestore.length > 0) {
+                  await withTimeout(
+                    syncSubscribersBatchToFirestore(missingInFirestore),
+                    12000,
+                    'Subscribers Cloud Sync'
+                  );
+                }
               }
-            } catch (subSyncErr) {
-              if (!firstSyncError) firstSyncError = subSyncErr;
+            } catch {
+              // Non-fatal
             }
-          } else if (!firstSyncError) {
-            firstSyncError = firestoreSubscribersRes.reason;
           }
 
           if (analyticsNeedsRefresh) {
@@ -1138,22 +1094,9 @@ export function AdminDashboard({
               }
             }
           }
-
-          if (firstSyncError) {
-            throw firstSyncError;
-          }
-
-          setCloudSyncStatus('synced');
-          setCloudSyncError('');
-          setCloudLastSyncedAt(new Date().toISOString());
         } catch (err) {
-          setCloudSyncStatus('failed');
-          setCloudSyncError(formatCloudSyncError(err));
+          console.warn('[Admin] Background Firestore mirror skipped:', err);
         }
-      } else {
-        setCloudSyncStatus(
-          hasPendingSettingsSync() || hasLocalCatalogChanges() ? 'pending' : 'needs_google'
-        );
       }
 
       setOrders(mergedOrders);
@@ -1210,152 +1153,6 @@ export function AdminDashboard({
     }
   }, [adminToken, firebaseUser?.uid]);
 
-  const connectVerifiedGoogleAdmin = useCallback(async () => {
-    setCloudSyncError('');
-    const { idToken } = await signInWithGoogle();
-    const res = await fetch('/api/admin/auth/firebase', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-        Authorization: `Bearer ${idToken}`,
-      },
-      body: JSON.stringify({ idToken }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const msg = data.error || 'Google Admin verification failed on server.';
-      setCloudSyncStatus('failed');
-      setCloudSyncError(msg);
-      throw new Error(msg);
-    }
-    if (typeof data.token === 'string' && data.token) {
-      setAdminToken(data.token);
-    }
-    const tokenToUse = (typeof data.token === 'string' && data.token) || adminTokenRef.current;
-    if (tokenToUse) {
-      await fetchOverview(tokenToUse);
-    }
-  }, [signInWithGoogle]);
-
-  const handleManualCloudSync = useCallback(async () => {
-    setCloudSyncError('');
-    setCloudSyncBannerOpen(true);
-    if (!auth.currentUser) {
-      setCloudSyncStatus('syncing');
-      try {
-        await connectVerifiedGoogleAdmin();
-      } catch (err) {
-        setCloudSyncStatus('failed');
-        setCloudSyncError(formatCloudSyncError(err));
-      }
-      return;
-    }
-
-    setCloudSyncStatus('syncing');
-    await auth.currentUser.getIdToken(true).catch(() => undefined);
-    let firstManualSyncErr: unknown = null;
-    try {
-      if (settings) {
-        try {
-          const syncedSettings = await withTimeout(
-            saveStoreSettingsToFirestore({
-              ...settings,
-              updatedAtMs: Math.max(Date.now(), settings.updatedAtMs || 0),
-            }),
-            15000,
-            'Settings Cloud Sync'
-          );
-          setSettings(syncedSettings);
-          syncStorefrontMetaCacheFromAdmin(syncedSettings, categories);
-        } catch (err) {
-          if (!firstManualSyncErr) firstManualSyncErr = err;
-        }
-      }
-      if (categories.length > 0) {
-        try {
-          await withTimeout(syncCategoriesToFirestore(categories), 15000, 'Category Cloud Sync');
-        } catch (err) {
-          if (!firstManualSyncErr) firstManualSyncErr = err;
-        }
-      }
-      if (products.length > 0) {
-        try {
-          await withTimeout(
-            syncProductsToFirestore(products, { removeStaleRemote: true }),
-            15000,
-            'Product Cloud Sync'
-          );
-        } catch (err) {
-          if (!firstManualSyncErr) firstManualSyncErr = err;
-        }
-      }
-      if (orders.length > 0) {
-        try {
-          await withTimeout(
-            syncCustomerOrdersBatchToFirestoreAsAdmin(orders),
-            15000,
-            'Orders Cloud Sync'
-          );
-        } catch (err) {
-          if (!firstManualSyncErr) firstManualSyncErr = err;
-        }
-      }
-      if (coupons.length > 0) {
-        try {
-          await withTimeout(syncCouponsBatchToFirestore(coupons), 15000, 'Coupons Cloud Sync');
-        } catch (err) {
-          if (!firstManualSyncErr) firstManualSyncErr = err;
-        }
-      }
-      if (expenses.length > 0) {
-        try {
-          await withTimeout(syncExpensesBatchToFirestore(expenses), 15000, 'Expenses Cloud Sync');
-        } catch (err) {
-          if (!firstManualSyncErr) firstManualSyncErr = err;
-        }
-      }
-      if (reviews.length > 0) {
-        try {
-          await withTimeout(syncReviewsBatchToFirestore(reviews), 15000, 'Reviews Cloud Sync');
-        } catch (err) {
-          if (!firstManualSyncErr) firstManualSyncErr = err;
-        }
-      }
-      if (subscribers.length > 0) {
-        try {
-          await withTimeout(
-            syncSubscribersBatchToFirestore(subscribers),
-            15000,
-            'Subscribers Cloud Sync'
-          );
-        } catch (err) {
-          if (!firstManualSyncErr) firstManualSyncErr = err;
-        }
-      }
-      if (firstManualSyncErr) {
-        throw firstManualSyncErr;
-      }
-      setCloudSyncStatus('synced');
-      setCloudSyncError('');
-      setCloudLastSyncedAt(new Date().toISOString());
-    } catch (err) {
-      setCloudSyncStatus('failed');
-      setCloudSyncError(formatCloudSyncError(err));
-    }
-  }, [
-    connectVerifiedGoogleAdmin,
-    settings,
-    categories,
-    products,
-    orders,
-    coupons,
-    expenses,
-    reviews,
-    subscribers,
-  ]);
-
   const dismissLiveToast = useCallback((id: string) => {
     const existingTimer = toastTimeoutsRef.current.get(id);
     if (existingTimer) {
@@ -1367,7 +1164,7 @@ export function AdminDashboard({
 
   useEffect(() => {
     if (!adminToken || firebaseAuthLoading) return;
-    if (!firebaseUser) {
+    if (!isVerifiedAdminFirebaseUser(firebaseUser, settings?.email)) {
       setFirestoreActivityEvents([]);
       setFirestoreLiveOrders([]);
       setActivityError('');
@@ -1670,19 +1467,15 @@ export function AdminDashboard({
     cloudFn: (() => Promise<unknown>) | null,
     options?: { markLocalChanges?: boolean }
   ) {
-    if (auth.currentUser && cloudFn) {
-      setCloudSyncStatus('syncing');
-      setCloudSyncError('');
+    if (
+      cloudFn &&
+      isVerifiedAdminFirebaseUser(auth.currentUser, settings?.email)
+    ) {
       try {
         await withTimeout(cloudFn(), 15000, taskLabel);
-        setCloudSyncStatus('synced');
-        setCloudLastSyncedAt(new Date().toISOString());
       } catch (err) {
-        setCloudSyncStatus('failed');
-        setCloudSyncError(formatCloudSyncError(err));
+        console.warn(`[Admin] Background Firestore mirror skipped (${taskLabel}):`, err);
       }
-    } else if (!auth.currentUser) {
-      setCloudSyncStatus('pending');
     }
     if (adminToken) {
       await fetchOverview(adminToken, options);
@@ -2015,7 +1808,7 @@ export function AdminDashboard({
     ).catch(() => null);
     if (res?.ok) {
       const data = await res.json().catch(() => ({}));
-      if (data.order && auth.currentUser) {
+      if (data.order && isVerifiedAdminFirebaseUser(auth.currentUser, settings?.email)) {
         void withTimeout(syncOrderToFirestoreAsAdmin(data.order as Order), 10000, 'Order sync').catch(
           () => {}
         );
@@ -2029,7 +1822,7 @@ export function AdminDashboard({
     if (scannedOrder && scannedOrder.id === updatedOrder.id) {
       setScannedOrder(updatedOrder);
     }
-    if (auth.currentUser) {
+    if (isVerifiedAdminFirebaseUser(auth.currentUser, settings?.email)) {
       void withTimeout(syncOrderToFirestoreAsAdmin(updatedOrder), 10000, 'Order sync').catch(
         () => {}
       );
@@ -2137,16 +1930,6 @@ export function AdminDashboard({
       () => deleteCategoryFromFirestore(id, reparentedChildren),
       { markLocalChanges: true }
     );
-  }
-
-  async function handleSyncCategoriesToFirestore() {
-    if (!auth.currentUser) {
-      await signInWithGoogle();
-    }
-    await withTimeout(syncCategoriesToFirestore(categories), 15000, 'Category Firestore sync');
-    if (adminToken) {
-      void fetchOverview(adminToken);
-    }
   }
 
   async function handleReorderCategories(nextCategories: Category[]) {
@@ -2321,7 +2104,7 @@ export function AdminDashboard({
       );
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.order) {
-        if (auth.currentUser) {
+        if (isVerifiedAdminFirebaseUser(auth.currentUser, settings?.email)) {
           void withTimeout(
             syncOrderToFirestoreAsAdmin(data.order as Order),
             10000,
@@ -2364,7 +2147,7 @@ export function AdminDashboard({
     ).catch(() => null);
     const data = res ? await res.json().catch(() => ({})) : {};
     if (res?.ok) {
-      if (data.coupon && auth.currentUser) {
+      if (data.coupon && isVerifiedAdminFirebaseUser(auth.currentUser, settings?.email)) {
         void withTimeout(saveCouponToFirestore(data.coupon as Coupon), 10000, 'Coupon sync').catch(
           () => {}
         );
@@ -2400,7 +2183,7 @@ export function AdminDashboard({
     if (res.ok) {
       if (data.expense) {
         setExpenses((prev) => [data.expense as Expense, ...prev]);
-        if (auth.currentUser) {
+        if (isVerifiedAdminFirebaseUser(auth.currentUser, settings?.email)) {
           void withTimeout(
             saveExpenseToFirestore(data.expense as Expense),
             10000,
@@ -2428,7 +2211,7 @@ export function AdminDashboard({
     );
     if (res.ok) {
       setExpenses((prev) => prev.filter((item) => item.id !== id));
-      if (auth.currentUser) {
+      if (isVerifiedAdminFirebaseUser(auth.currentUser, settings?.email)) {
         void withTimeout(deleteExpenseFromFirestore(id), 10000, 'Expense delete sync').catch(
           () => {}
         );
@@ -2458,7 +2241,7 @@ export function AdminDashboard({
       if (data.review) {
         const updatedReview = data.review as ProductReview;
         setReviews((prev) => prev.map((r) => (r.id === review.id ? updatedReview : r)));
-        if (auth.currentUser) {
+        if (isVerifiedAdminFirebaseUser(auth.currentUser, settings?.email)) {
           void withTimeout(saveReviewToFirestore(updatedReview), 10000, 'Review sync').catch(
             () => {}
           );
@@ -2484,7 +2267,7 @@ export function AdminDashboard({
     );
     if (res.ok) {
       setReviews((prev) => prev.filter((r) => r.id !== id));
-      if (auth.currentUser) {
+      if (isVerifiedAdminFirebaseUser(auth.currentUser, settings?.email)) {
         void withTimeout(deleteReviewFromFirestore(id), 10000, 'Review delete sync').catch(
           () => {}
         );
@@ -2545,9 +2328,9 @@ export function AdminDashboard({
         const savedSettings = data.settings as StoreSettings;
         setSettings(savedSettings);
         saveCachedAdminSettings(savedSettings);
+        setPendingSettingsSync(false);
         syncStorefrontMetaCacheFromAdmin(savedSettings, categories);
-        if (auth.currentUser) {
-          setCloudSyncStatus('syncing');
+        if (isVerifiedAdminFirebaseUser(auth.currentUser, savedSettings.email)) {
           void withTimeout(
             saveStoreSettingsToFirestore(savedSettings),
             12000,
@@ -2556,17 +2339,8 @@ export function AdminDashboard({
             .then((cloudSaved) => {
               setSettings(cloudSaved);
               syncStorefrontMetaCacheFromAdmin(cloudSaved, categories);
-              setCloudSyncStatus('synced');
-              setCloudSyncError('');
-              setCloudLastSyncedAt(new Date().toISOString());
             })
-            .catch((err) => {
-              setCloudSyncStatus('failed');
-              setCloudSyncError(formatCloudSyncError(err));
-            });
-        } else {
-          setPendingSettingsSync(true);
-          setCloudSyncStatus('pending');
+            .catch(() => {});
         }
       }
     } finally {
@@ -2677,7 +2451,7 @@ export function AdminDashboard({
             className="w-full py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-700/70 transition-colors inline-flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
           >
             <Cloud className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-            <span>Sign in with Google (Cloud Save)</span>
+            <span>Sign in with Google</span>
           </button>
 
           <div className="pt-3 border-t border-slate-100 dark:border-slate-800 text-center">
@@ -2707,10 +2481,9 @@ export function AdminDashboard({
           onSettingsUpdated={(updated) => {
             setSettings(updated);
             saveCachedAdminSettings(updated);
+            setPendingSettingsSync(false);
             syncStorefrontMetaCacheFromAdmin(updated, categories);
-            if (auth.currentUser) {
-              setCloudSyncStatus('syncing');
-              setCloudSyncError('');
+            if (isVerifiedAdminFirebaseUser(auth.currentUser, updated.email)) {
               void withTimeout(
                 saveStoreSettingsToFirestore(updated),
                 12000,
@@ -2719,17 +2492,8 @@ export function AdminDashboard({
                 .then((cloudSaved) => {
                   setSettings(cloudSaved);
                   syncStorefrontMetaCacheFromAdmin(cloudSaved, categories);
-                  setCloudSyncStatus('synced');
-                  setCloudSyncError('');
-                  setCloudLastSyncedAt(new Date().toISOString());
                 })
-                .catch((err) => {
-                  setCloudSyncStatus('failed');
-                  setCloudSyncError(formatCloudSyncError(err));
-                });
-            } else {
-              setPendingSettingsSync(true);
-              setCloudSyncStatus('pending');
+                .catch(() => {});
             }
           }}
           onSessionExpired={() => setAdminToken(null)}
@@ -3480,24 +3244,6 @@ export function AdminDashboard({
               <span className="text-[10px] text-slate-400 dark:text-slate-500 font-mono shrink-0">⌘K</span>
             </div>
 
-            {!firebaseUser && (
-              <button
-                type="button"
-                onClick={handleManualCloudSync}
-                disabled={cloudSyncStatus === 'syncing'}
-                title="Connect your Google Admin account to save products, photos, categories, and settings to Firebase Cloud"
-                className="h-8 px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer shrink-0"
-              >
-                <Cloud className="w-3.5 h-3.5" />
-                <span className="sm:hidden">
-                  {cloudSyncStatus === 'syncing' ? 'Syncing...' : 'Cloud Save'}
-                </span>
-                <span className="hidden sm:inline">
-                  {cloudSyncStatus === 'syncing' ? 'Connecting...' : 'Enable Cloud Save'}
-                </span>
-              </button>
-            )}
-
             <button
               type="button"
               onClick={onBackToStore}
@@ -3598,14 +3344,13 @@ export function AdminDashboard({
         {/* Viewport Content */}
         <main className="flex-1 w-full min-w-0 p-4 sm:p-6 overflow-y-auto overflow-x-hidden">
           <div className="w-full min-w-0 max-w-7xl mx-auto space-y-5">
-            {(overviewError || cloudSyncError) && (
+            {overviewError && (
               <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 flex items-center justify-between gap-3 text-xs text-rose-700 dark:text-rose-300">
-                <span className="font-medium">{overviewError || cloudSyncError}</span>
+                <span className="font-medium">{overviewError}</span>
                 <button
                   type="button"
                   onClick={() => {
                     setOverviewError('');
-                    setCloudSyncError('');
                   }}
                   className="p-1 rounded hover:bg-rose-100 dark:hover:bg-rose-500/25 shrink-0"
                   aria-label="Dismiss error"
@@ -3720,15 +3465,19 @@ export function AdminDashboard({
                 <AdminRecentActivityPanel
                   events={mergedActivityEvents}
                   unreadIds={unreadActivityIds}
-                  firebaseConnected={Boolean(firebaseUser)}
-                  authLoading={firebaseAuthLoading}
+                  firebaseConnected={Boolean(
+                    firebaseUser && isVerifiedAdminFirebaseUser(firebaseUser, settings?.email)
+                  )}
                   loading={activityLoading}
-                  errorMessage={firebaseUser ? activityError : ''}
+                  errorMessage={
+                    firebaseUser && isVerifiedAdminFirebaseUser(firebaseUser, settings?.email)
+                      ? activityError
+                      : ''
+                  }
                   lastSyncedAt={activityLastSyncedAt}
                   onSelectEvent={handleSelectActivityEvent}
                   onMarkAllRead={handleMarkAllActivityRead}
                   onOpenSidebar={() => setActivityDrawerOpen(true)}
-                  onConnectGoogleAdmin={connectVerifiedGoogleAdmin}
                 />
 
                 {/* Middle Row: Needs attention + Order Volume */}
@@ -4208,7 +3957,6 @@ export function AdminDashboard({
                 onReorderCategories={handleReorderCategories}
                 onAssignProductsToCategory={handleAssignProductsToCategory}
                 onNewProductInCategory={handleNewProductInCategory}
-                onSyncCategoriesToFirestore={handleSyncCategoriesToFirestore}
                 onCreateProduct={handleCreateImportedProduct}
                 onEditProduct={openEditProduct}
               />
@@ -5062,15 +4810,19 @@ export function AdminDashboard({
         open={activityDrawerOpen}
         events={mergedActivityEvents}
         unreadIds={unreadActivityIds}
-        firebaseConnected={Boolean(firebaseUser)}
-        authLoading={firebaseAuthLoading}
+        firebaseConnected={Boolean(
+          firebaseUser && isVerifiedAdminFirebaseUser(firebaseUser, settings?.email)
+        )}
         loading={activityLoading}
-        errorMessage={firebaseUser ? activityError : ''}
+        errorMessage={
+          firebaseUser && isVerifiedAdminFirebaseUser(firebaseUser, settings?.email)
+            ? activityError
+            : ''
+        }
         lastSyncedAt={activityLastSyncedAt}
         onClose={() => setActivityDrawerOpen(false)}
         onSelectEvent={handleSelectActivityEvent}
         onMarkAllRead={handleMarkAllActivityRead}
-        onConnectGoogleAdmin={connectVerifiedGoogleAdmin}
       />
 
       <AdminLiveActivityToastStack

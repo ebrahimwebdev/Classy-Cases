@@ -339,6 +339,7 @@ export interface HeroVideoSlideConfig {
   startingPrice: number;
   sortOrder: number;
   active: boolean;
+  updatedAtMs?: number;
 }
 
 export interface HeroMobileLayoutConfig {

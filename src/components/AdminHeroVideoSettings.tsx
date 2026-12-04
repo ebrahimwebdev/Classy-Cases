@@ -195,6 +195,7 @@ export function AdminHeroVideoSettings({
   const [deletingVideoUrl, setDeletingVideoUrl] = useState<string | null>(null);
   const [savingFirestore, setSavingFirestore] = useState(false);
   const [bannerMsg, setBannerMsg] = useState('');
+  const [warningMsg, setWarningMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [previewVideoError, setPreviewVideoError] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -442,6 +443,7 @@ export function AdminHeroVideoSettings({
     successMsg: string
   ) {
     setErrorMsg('');
+    setWarningMsg('');
     const normalizedSlides = targetSlides.map((s) => ({
       ...s,
       videoSrc: normalizeHeroAssetUrl(s.videoSrc),
@@ -459,9 +461,14 @@ export function AdminHeroVideoSettings({
     let savedResult: { nextSlides: HeroVideoSlide[]; nextConfig: HeroPlaybackConfig } | null = null;
     try {
       const saved = await persistToBackend(normalizedSlides, targetConfig);
-      const nextSlides = Array.isArray(saved.slides) ? saved.slides : normalizedSlides;
+      const nowMs = Date.now();
+      const nextSlides = (Array.isArray(saved.slides) ? saved.slides : normalizedSlides).map((s) => ({
+        ...s,
+        updatedAtMs: s.updatedAtMs || saved.config?.updatedAtMs || nowMs,
+      }));
       const nextConfig: HeroPlaybackConfig = {
         ...(saved.config || targetConfig),
+        updatedAtMs: saved.config?.updatedAtMs || nowMs,
         mobileLayout: {
           ...DEFAULT_HERO_MOBILE_LAYOUT,
           ...(targetConfig.mobileLayout || {}),
@@ -475,7 +482,32 @@ export function AdminHeroVideoSettings({
         heroConfig: nextConfig,
       });
       savedResult = { nextSlides, nextConfig };
-      notifySuccess(successMsg);
+
+      if (isVerifiedAdminGoogle) {
+        try {
+          await withTimeout(
+            seedDefaultHeroSlidesToFirestore(savedResult.nextSlides, savedResult.nextConfig),
+            12000,
+            'Hero Firestore sync'
+          );
+          setHasFirestoreDocs(true);
+          saveCachedHeroState(
+            savedResult.nextSlides.filter((s) => s.active !== false),
+            { ...savedResult.nextConfig, updatedAtMs: Date.now() }
+          );
+          notifySuccess(successMsg);
+        } catch (fsErr) {
+          setWarningMsg(
+            `Saved on server, but cloud sync failed (${formatFirestoreUiError(fsErr)}).`
+          );
+          window.dispatchEvent(new CustomEvent('hero-videos-updated'));
+        }
+      } else {
+        setWarningMsg(
+          'Saved on this server. Sign in with your Admin Google account so new devices & live visitors always see these hero edits.'
+        );
+        notifySuccess(successMsg);
+      }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         setErrorMsg('Save request timed out. Please try again.');
@@ -484,18 +516,6 @@ export function AdminHeroVideoSettings({
       }
     } finally {
       setSavingFirestore(false);
-    }
-
-    if (savedResult && isVerifiedAdminGoogle) {
-      void withTimeout(
-        seedDefaultHeroSlidesToFirestore(savedResult.nextSlides, savedResult.nextConfig),
-        10000,
-        'Hero Firestore sync'
-      )
-        .then(() => {
-          setHasFirestoreDocs(true);
-        })
-        .catch(() => {});
     }
   }
 
@@ -673,13 +693,13 @@ export function AdminHeroVideoSettings({
       id: newId,
       label: `Hero Reel ${index}`,
       kicker: 'Featured Drop · Classy Cases',
-      headline: 'New arrival showcase.',
+      headline: 'New Arrival Showcase',
       description: 'Precision molded protection with slim ergonomic feel.',
       videoSrc: defaultVideo,
       posterSrc: '',
       posterAlt: 'Hero video showcase slide',
       categoryTarget: 'All',
-      featuredProductId: products[0]?.id || '',
+      featuredProductId: '',
       startingPrice: products[0]?.price || 250,
       sortOrder: slides.length,
       active: true,
@@ -711,10 +731,27 @@ export function AdminHeroVideoSettings({
 
     const shouldSyncActiveConfig = nextConfig.activeSlideId !== heroConfig.activeSlideId;
     setSavingFirestore(true);
-    let deletedOnBackend = false;
+    setWarningMsg('');
     try {
       await persistToBackend(remaining, nextConfig);
-      deletedOnBackend = true;
+      if (isVerifiedAdminGoogle && hasFirestoreDocs) {
+        try {
+          await withTimeout(
+            (async () => {
+              await deleteHeroVideoSlideFromFirestore(slideId);
+              if (shouldSyncActiveConfig) {
+                await saveHeroConfigToFirestore(nextConfig);
+              }
+            })(),
+            10000,
+            'Hero slide Firestore delete'
+          );
+        } catch (fsErr) {
+          setWarningMsg(
+            `Deleted on server, but cloud sync failed (${formatFirestoreUiError(fsErr)}).`
+          );
+        }
+      }
       notifySuccess('Hero slide deleted.');
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -724,19 +761,6 @@ export function AdminHeroVideoSettings({
       }
     } finally {
       setSavingFirestore(false);
-    }
-
-    if (deletedOnBackend && isVerifiedAdminGoogle && hasFirestoreDocs) {
-      void withTimeout(
-        (async () => {
-          await deleteHeroVideoSlideFromFirestore(slideId);
-          if (shouldSyncActiveConfig) {
-            await saveHeroConfigToFirestore(nextConfig);
-          }
-        })(),
-        10000,
-        'Hero slide Firestore delete'
-      ).catch(() => {});
     }
   }
 
@@ -905,7 +929,20 @@ export function AdminHeroVideoSettings({
       setLibraryVideos((prev) => prev.filter((v) => v.source !== 'bundled'));
 
       await persistToBackend(nextSlides, nextConfig);
-      savedNext = { nextSlides, nextConfig };
+      if (isVerifiedAdminGoogle) {
+        try {
+          await withTimeout(
+            seedDefaultHeroSlidesToFirestore(nextSlides, nextConfig),
+            12000,
+            'Hero Firestore sync'
+          );
+          setHasFirestoreDocs(true);
+        } catch (fsErr) {
+          setWarningMsg(
+            `Removed default videos on server, but cloud sync failed (${formatFirestoreUiError(fsErr)}).`
+          );
+        }
+      }
       notifySuccess('Removed all default videos. Storefront will only play your custom hero video.');
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -915,18 +952,6 @@ export function AdminHeroVideoSettings({
       }
     } finally {
       setSavingFirestore(false);
-    }
-
-    if (savedNext && isVerifiedAdminGoogle) {
-      void withTimeout(
-        seedDefaultHeroSlidesToFirestore(savedNext.nextSlides, savedNext.nextConfig),
-        10000,
-        'Hero Firestore sync'
-      )
-        .then(() => {
-          setHasFirestoreDocs(true);
-        })
-        .catch(() => {});
     }
   }
 
@@ -965,6 +990,13 @@ export function AdminHeroVideoSettings({
         <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-xs font-medium text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
           <Check className="w-4 h-4 shrink-0" />
           <span>{bannerMsg}</span>
+        </div>
+      )}
+
+      {warningMsg && (
+        <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-xs font-medium text-amber-800 dark:text-amber-200 flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{warningMsg}</span>
         </div>
       )}
 
@@ -1322,6 +1354,13 @@ export function AdminHeroVideoSettings({
                 </div>
               )}
 
+              {warningMsg && (
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-xs font-medium text-amber-800 dark:text-amber-200 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{warningMsg}</span>
+                </div>
+              )}
+
               {bannerMsg && (
                 <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-xs font-medium text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
                   <Check className="w-4 h-4 shrink-0" />
@@ -1552,7 +1591,7 @@ export function AdminHeroVideoSettings({
                     onChange={(e) => updateSelectedSlide({ categoryTarget: e.target.value })}
                     className="w-full px-3 py-2 text-xs border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900 focus:outline-none focus:border-indigo-500"
                   >
-                    <option value="All">All Categories</option>
+                    <option value="All">All Products (All Categories)</option>
                     {categories.map((cat) => (
                       <option key={cat.id} value={cat.name}>
                         {cat.name}

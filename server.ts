@@ -1620,7 +1620,7 @@ async function hydrateStoreFromFirestoreRest(timeoutMs = 2500): Promise<void> {
           headline:
             typeof f.headline === 'string' && f.headline.trim()
               ? f.headline.trim()
-              : 'Protect your phone with style.',
+              : 'New Arrival Showcase',
           description: typeof f.description === 'string' ? f.description : '',
           videoSrc,
           posterSrc: typeof f.posterSrc === 'string' ? f.posterSrc : '',
@@ -1639,6 +1639,7 @@ async function hydrateStoreFromFirestoreRest(timeoutMs = 2500): Promise<void> {
               ? f.sortOrder
               : idx,
           active: f.active !== false,
+          ...(d.updateTimeMs > 0 ? { updatedAtMs: d.updateTimeMs } : {}),
         };
       })
       .filter((item): item is HeroVideoSlideConfig => Boolean(item))
@@ -2116,6 +2117,34 @@ function maybeRefreshFromFirestoreBackground(): void {
     .finally(() => {
       firestoreRefreshInFlight = null;
     });
+}
+
+async function ensureFreshStoreForPublicRead(): Promise<void> {
+  const looksDefaultOrCold =
+    areSettingsAtFactoryDefaultServer(db.settings) ||
+    !db.catalogModified ||
+    areCategoriesAtFactoryDefault(db.categories) ||
+    !(db.settings.heroVideos?.slides && db.settings.heroVideos.slides.length > 0);
+
+  if (firestoreRefreshInFlight) {
+    await Promise.race([
+      firestoreRefreshInFlight,
+      new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+    ]).catch(() => {});
+    return;
+  }
+
+  if (looksDefaultOrCold) {
+    firestoreRefreshInFlight = hydrateStoreFromFirestoreRest(2500)
+      .catch(() => {})
+      .finally(() => {
+        firestoreRefreshInFlight = null;
+      });
+    await firestoreRefreshInFlight;
+    return;
+  }
+
+  maybeRefreshFromFirestoreBackground();
 }
 
 async function findActiveCouponInFirestoreRest(code: string): Promise<Coupon | null> {
@@ -2675,6 +2704,7 @@ async function startServer() {
         config: saved.config || {
           activeSlideId: saved.slides[0].id,
           autoAdvanceSeconds: 9,
+          updatedAtMs: db.settings.updatedAtMs || 0,
         },
       };
     }
@@ -2786,8 +2816,8 @@ async function startServer() {
   }
 
   // Public Storefront APIs
-  app.get('/api/storefront', (req, res) => {
-    maybeRefreshFromFirestoreBackground();
+  app.get('/api/storefront', async (req, res) => {
+    await ensureFreshStoreForPublicRead();
     res.setHeader('Cache-Control', 'no-store');
     const payload = {
       settings: sanitizeSettingsForPublic(db.settings),
@@ -2815,8 +2845,8 @@ async function startServer() {
     res.json(payload);
   });
 
-  app.get('/api/hero-videos', (_req, res) => {
-    maybeRefreshFromFirestoreBackground();
+  app.get('/api/hero-videos', async (_req, res) => {
+    await ensureFreshStoreForPublicRead();
     res.setHeader('Cache-Control', 'no-store');
     const saved = db.settings.heroVideos;
     if (saved && Array.isArray(saved.slides) && saved.slides.length > 0) {
@@ -2825,6 +2855,7 @@ async function startServer() {
         config: saved.config || {
           activeSlideId: saved.slides[0].id,
           autoAdvanceSeconds: 9,
+          updatedAtMs: db.settings.updatedAtMs || 0,
         },
       });
       return;
@@ -5431,11 +5462,12 @@ async function startServer() {
         return;
       }
 
+      const nowHeroMs = Date.now();
       sanitizedSlides.push({
         id: cleanId,
         label: (typeof item.label === 'string' && item.label.trim() ? item.label.trim() : 'Hero Video').slice(0, 60),
         kicker: (typeof item.kicker === 'string' ? item.kicker.trim() : '').slice(0, 140),
-        headline: (typeof item.headline === 'string' && item.headline.trim() ? item.headline.trim() : 'Protect your phone with style.').slice(0, 140),
+        headline: (typeof item.headline === 'string' && item.headline.trim() ? item.headline.trim() : 'New Arrival Showcase').slice(0, 140),
         description: (typeof item.description === 'string' ? item.description.trim() : '').slice(0, 320),
         videoSrc,
         posterSrc,
@@ -5445,6 +5477,7 @@ async function startServer() {
         startingPrice: Math.min(1000000, Math.max(0, Number(item.startingPrice) || 0)),
         sortOrder: Math.min(100, Math.max(0, Math.round(Number(item.sortOrder) ?? idx))),
         active: item.active !== false,
+        updatedAtMs: nowHeroMs,
       });
     }
 
@@ -5487,11 +5520,12 @@ async function startServer() {
       showArrows: rawMobile.showArrows === true,
     };
 
+    const configSavedAtMs = Date.now();
     const sanitizedConfig: HeroPlaybackSettings = {
       activeSlideId,
       autoAdvanceSeconds,
       mobileLayout: sanitizedMobileLayout,
-      updatedAtMs: Date.now(),
+      updatedAtMs: configSavedAtMs,
     };
 
     db.settings.heroVideos = {
@@ -5499,7 +5533,7 @@ async function startServer() {
       config: sanitizedConfig,
       hiddenBuiltInVideos: db.settings.heroVideos?.hiddenBuiltInVideos || [],
     };
-    db.settings.updatedAtMs = Math.max(Date.now(), db.settings.updatedAtMs || 0);
+    db.settings.updatedAtMs = Math.max(configSavedAtMs, db.settings.updatedAtMs || 0);
 
     try {
       await trySqlWrite('saveHeroConfig', () => saveStoreConfigToSql({ settings: db.settings }));
@@ -6054,7 +6088,7 @@ async function startServer() {
   async function injectStorefrontBootstrapHtml(html: string): Promise<string> {
     try {
       await ensureStoreLoaded();
-      maybeRefreshFromFirestoreBackground();
+      await ensureFreshStoreForPublicRead();
       const bootstrap = buildPublicStorefrontBootstrap();
       const serialized = JSON.stringify(bootstrap)
         .replace(/</g, '\\u003c')

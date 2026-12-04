@@ -493,7 +493,13 @@ export function HeroBanner({
                   mobileLayout.showKicker ? 'mt-1.5 sm:mt-3' : 'mt-0 sm:mt-3'
                 } font-brand ${mobileHeadlineClass} font-semibold tracking-tight text-[#FBF6EA] text-balance max-w-[230px] sm:max-w-none drop-shadow-[0_2px_10px_rgba(0,0,0,0.45)]`}
               >
-                {currentSlide.headline}
+                <button
+                  type="button"
+                  onClick={() => onShopNow(currentSlide.categoryTarget || 'All')}
+                  className="text-left hover:opacity-90 transition-opacity focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white rounded cursor-pointer"
+                >
+                  {currentSlide.headline}
+                </button>
               </h1>
 
               <p
@@ -511,7 +517,7 @@ export function HeroBanner({
               >
                 <button
                   type="button"
-                  onClick={() => onShopNow(currentSlide.categoryTarget)}
+                  onClick={() => onShopNow(currentSlide.categoryTarget || 'All')}
                   className={`${
                     mobileLayout.showExploreButton
                       ? 'inline-flex'

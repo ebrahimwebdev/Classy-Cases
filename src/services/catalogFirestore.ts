@@ -53,16 +53,6 @@ function sanitizeProductSlug(rawSlug: string, fallbackTitle: string): string {
   return cleaned || `product-${Date.now()}`;
 }
 
-function sanitizeProductSlug(rawSlug: string, fallbackTitle: string): string {
-  const source = (rawSlug || '').trim() || (fallbackTitle || '').trim();
-  const cleaned = source
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 140);
-  return cleaned || `product-${Date.now()}`;
-}
-
 function isSafeImage(val: unknown): val is string {
   if (typeof val !== 'string') return false;
   const trimmed = val.trim();

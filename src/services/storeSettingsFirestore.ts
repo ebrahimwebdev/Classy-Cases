@@ -127,7 +127,9 @@ export function setPendingSettingsSync(pending: boolean): void {
   }
 }
 
-export function areSettingsAtFactoryDefault(s: StoreSettings | null | undefined): boolean {
+export function areSettingsAtFactoryDefault(
+  s: StoreSettings | PublicStoreSettingsPayload | null | undefined
+): boolean {
   if (!s) return true;
   if (typeof s.updatedAtMs === 'number' && s.updatedAtMs > 0) return false;
   return (

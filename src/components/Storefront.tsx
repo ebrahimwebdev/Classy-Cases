@@ -81,8 +81,11 @@ import {
   getTopLevelCategories,
 } from '../utils/categoryTree';
 import {
+  COMBINED_PROTECTOR_CATEGORY_RE,
   getProtectorCategorySets,
+  isCameraProtectorProduct,
   isProtectorProduct,
+  isScreenProtectorProduct,
   matchesCategorySelection,
   VIRTUAL_CAMERA_PROTECTOR_CATEGORY,
   VIRTUAL_PROTECTORS_CATEGORY,
@@ -98,14 +101,21 @@ import {
 import { fetchPublicCategoriesFromFirestore } from '../services/categoryFirestore';
 import { fetchPublicProductsFromFirestore } from '../services/productFirestore';
 import {
+  areSettingsAtFactoryDefault,
   fetchPublicStoreSettingsFromFirestore,
+  loadCachedAdminSettings,
   type PublicStoreSettingsPayload,
 } from '../services/storeSettingsFirestore';
 import {
   areCategoriesAtFactoryDefault,
   hasLocalCategoriesChanges,
+  loadStoredCategories,
+  sanitizeAdminSettingsForStorefrontCache,
 } from '../services/settingsStorage';
-import { hasLocalCatalogChanges } from '../services/productStorage';
+import {
+  hasLocalCatalogChanges,
+  loadBestLocalCatalogSnapshot,
+} from '../services/productStorage';
 import { loadCustomerProfile } from '../services/userAccountService';
 import { readInitialStoreBootstrap } from '../utils/storeBootstrap';
 
@@ -333,12 +343,26 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
   const initialResolvedSettings = useMemo<PublicStoreSettings | null>(() => {
     const boot = initialBootstrap?.settings || null;
     const cached = initialMeta.settings || null;
-    if (boot && cached) {
+    const adminCached = loadCachedAdminSettings();
+    const fallbackAdminPublic =
+      adminCached && !areSettingsAtFactoryDefault(adminCached)
+        ? (sanitizeAdminSettingsForStorefrontCache(adminCached) as unknown as PublicStoreSettings)
+        : null;
+    const effectiveCached = cached || fallbackAdminPublic;
+    if (boot && effectiveCached) {
       const bootTs = boot.updatedAtMs || 0;
-      const cachedTs = cached.updatedAtMs || 0;
-      return cachedTs > bootTs ? cached : boot;
+      const cachedTs = effectiveCached.updatedAtMs || 0;
+      const bootDefault =
+        !bootTs &&
+        boot.storeName === 'Classy Cases' &&
+        !boot.logoUrl &&
+        !boot.faviconUrl;
+      if (bootDefault && !cached) {
+        return effectiveCached;
+      }
+      return cachedTs > bootTs ? effectiveCached : boot;
     }
-    return boot || cached || null;
+    return boot || effectiveCached || null;
   }, [initialBootstrap, initialMeta.settings]);
 
   const initialResolvedCategories = useMemo<Category[]>(() => {
@@ -349,15 +373,23 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
     const bootModified =
       Boolean(initialBootstrap?.categoriesModified) ||
       (bootCats.length > 0 && !areCategoriesAtFactoryDefault(bootCats));
+    const storedAdminCats = loadStoredCategories();
+    const localNonDefaultCats =
+      initialMeta.categories.length > 0 && !areCategoriesAtFactoryDefault(initialMeta.categories)
+        ? initialMeta.categories
+        : storedAdminCats &&
+            storedAdminCats.length > 0 &&
+            !areCategoriesAtFactoryDefault(storedAdminCats)
+          ? storedAdminCats.filter((c) => c.active !== false)
+          : [];
     const shouldPreferCached =
       !bootModified &&
-      (hasLocalCategoriesChanges() || !areCategoriesAtFactoryDefault(initialMeta.categories)) &&
-      initialMeta.categories.length > 0 &&
-      !areCategoriesAtFactoryDefault(initialMeta.categories);
+      (hasLocalCategoriesChanges() || localNonDefaultCats.length > 0) &&
+      localNonDefaultCats.length > 0;
     if (shouldPreferCached) {
-      return initialMeta.categories;
+      return localNonDefaultCats;
     }
-    return bootCats.length > 0 ? bootCats : initialMeta.categories;
+    return bootCats.length > 0 ? bootCats : localNonDefaultCats.length > 0 ? localNonDefaultCats : initialMeta.categories;
   }, [initialBootstrap, initialMeta.categories]);
 
   const [settings, setSettings] = useState<PublicStoreSettings | null>(initialResolvedSettings);
@@ -536,16 +568,26 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
 
       serverCategoriesModified =
         Boolean(data?.categoriesModified) || !areCategoriesAtFactoryDefault(serverCategories);
+      const storedAdminCats = loadStoredCategories();
+      const localNonDefaultCats =
+        cachedMeta.categories.length > 0 && !areCategoriesAtFactoryDefault(cachedMeta.categories)
+          ? cachedMeta.categories
+          : storedAdminCats &&
+              storedAdminCats.length > 0 &&
+              !areCategoriesAtFactoryDefault(storedAdminCats)
+            ? storedAdminCats.filter((c) => c.active !== false)
+            : [];
       const shouldPreferCachedCategories =
         !serverCategoriesModified &&
-        (hasLocalCategoriesChanges() || !areCategoriesAtFactoryDefault(cachedMeta.categories)) &&
-        cachedMeta.categories.length > 0 &&
-        !areCategoriesAtFactoryDefault(cachedMeta.categories);
+        (hasLocalCategoriesChanges() || localNonDefaultCats.length > 0) &&
+        localNonDefaultCats.length > 0;
       resolvedServerCategories = shouldPreferCachedCategories
-        ? cachedMeta.categories
+        ? localNonDefaultCats
         : serverCategories.length > 0
           ? serverCategories
-          : cachedMeta.categories;
+          : localNonDefaultCats.length > 0
+            ? localNonDefaultCats
+            : cachedMeta.categories;
       resolvedServerProducts = serverProducts;
 
       if (resolvedServerSettings) {
@@ -596,17 +638,29 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
       const firestoreProducts =
         firestoreProductsRes.status === 'fulfilled' ? firestoreProductsRes.value : [];
 
+      const localSettingsDefault =
+        !resolvedServerSettings || areSettingsAtFactoryDefault(resolvedServerSettings);
+      const remoteSettingsDefault =
+        !firestoreSettings || areSettingsAtFactoryDefault(firestoreSettings);
       const currentTs = resolvedServerSettings?.updatedAtMs || 0;
-      const remoteTs = firestoreSettings?.updatedAtMs || (serverIsDefault ? 1 : 0);
+      const remoteTs = firestoreSettings?.updatedAtMs || (localSettingsDefault ? 1 : 0);
       const shouldUseRemoteSettings = Boolean(
-        needFirestoreSettings && firestoreSettings && remoteTs > currentTs
+        needFirestoreSettings &&
+          firestoreSettings &&
+          (!remoteSettingsDefault || localSettingsDefault) &&
+          remoteTs > currentTs
       );
       const nextSettings = shouldUseRemoteSettings ? firestoreSettings : resolvedServerSettings;
 
+      const localCatsAreFactoryDefault =
+        resolvedServerCategories.length === 0 ||
+        areCategoriesAtFactoryDefault(resolvedServerCategories);
+      const remoteCatsAreFactoryDefault = areCategoriesAtFactoryDefault(firestoreCategories);
       const useFirestoreCategories =
         needFirestoreCategories &&
         firestoreCategories.length > 0 &&
-        (resolvedServerCategories.length === 0 || !serverCategoriesModified);
+        (!remoteCatsAreFactoryDefault || localCatsAreFactoryDefault) &&
+        (localCatsAreFactoryDefault || !hasLocalCategoriesChanges());
       const nextCategories = useFirestoreCategories
         ? firestoreCategories
         : resolvedServerCategories;
@@ -627,8 +681,15 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
         (max, p) => Math.max(max, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
         currentTs
       );
+      let localCachedProducts = persistedProducts;
+      if (hasLocalCatalogChanges() && localCachedProducts.length === 0) {
+        const snap = await loadBestLocalCatalogSnapshot().catch(() => null);
+        if (snap?.products && snap.products.length > 0) {
+          localCachedProducts = snap.products;
+        }
+      }
       const maxLocalCachedProdTs = hasLocalCatalogChanges()
-        ? persistedProducts.reduce(
+        ? localCachedProducts.reduce(
             (max, p) => Math.max(max, typeof p.updatedAtMs === 'number' ? p.updatedAtMs : 0),
             0
           )
@@ -640,7 +701,9 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
       const useFirestoreProducts =
         needFirestoreProducts &&
         firestoreProducts.length > 0 &&
-        (!hasLocalCatalogChanges() || maxRemoteProdTs > maxLocalCachedProdTs) &&
+        (!hasLocalCatalogChanges() ||
+          (localCachedProducts.length === 0 && maxRemoteProdTs > 0) ||
+          maxRemoteProdTs > maxLocalCachedProdTs) &&
         (resolvedServerProducts.length === 0 ||
           maxRemoteProdTs > maxServerProdTs ||
           !serverCatalogModified);
@@ -989,6 +1052,7 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
       return matchesCategory && matchesModel && matchesStock && matchesPhoneCaseSearch(p, searchQuery);
     });
 
+    const isCombinedProtectorView = COMBINED_PROTECTOR_CATEGORY_RE.test(selectedCategory.trim());
     return [...filtered].sort((a, b) => {
       if (sortBy === 'price_asc') return a.price - b.price;
       if (sortBy === 'price_desc') return b.price - a.price;
@@ -999,6 +1063,15 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
         );
       }
       if (sortBy === 'name_asc') return a.title.localeCompare(b.title);
+      if (isCombinedProtectorView) {
+        const rankProtector = (p: PhoneCaseProduct): number => {
+          if (isScreenProtectorProduct(p, effectiveCategories, protectorCategorySets)) return 0;
+          if (isCameraProtectorProduct(p, effectiveCategories, protectorCategorySets)) return 1;
+          return 2;
+        };
+        const diff = rankProtector(a) - rankProtector(b);
+        if (diff !== 0) return diff;
+      }
       return Number(Boolean(b.featured)) - Number(Boolean(a.featured));
     });
   }, [

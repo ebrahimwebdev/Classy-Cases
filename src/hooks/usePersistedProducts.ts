@@ -34,9 +34,16 @@ function resolveInitialCatalog(activeOnly: boolean): {
     !(activeOnly && (meta.incompleteImages || stored.some((p) => isUnresolvedImageRef(p.image))));
   const bootstrap = readInitialStoreBootstrap();
   const bootstrapProducts = Array.isArray(bootstrap?.products) ? bootstrap.products : [];
+  const localModified = hasLocalCatalogChanges();
 
   if (bootstrapProducts.length > 0) {
-    if (!storedComplete || bootstrap?.catalogModified || !hasLocalCatalogChanges()) {
+    if (bootstrap?.catalogModified) {
+      return {
+        products: filterActive(bootstrapProducts, activeOnly),
+        hasCached: true,
+      };
+    }
+    if (!localModified && !storedComplete) {
       return {
         products: filterActive(bootstrapProducts, activeOnly),
         hasCached: true,
@@ -47,6 +54,19 @@ function resolveInitialCatalog(activeOnly: boolean): {
   if (storedComplete && stored) {
     return {
       products: filterActive(stored, activeOnly),
+      hasCached: true,
+    };
+  }
+
+  // If browser has local changes (e.g. full images saved in IndexedDB while localStorage hit quota),
+  // hold empty/loading briefly rather than flashing factory defaults before IndexedDB resolves.
+  if (localModified) {
+    return { products: [], hasCached: false };
+  }
+
+  if (bootstrapProducts.length > 0) {
+    return {
+      products: filterActive(bootstrapProducts, activeOnly),
       hasCached: true,
     };
   }
@@ -114,9 +134,15 @@ export function usePersistedProducts(options: UsePersistedProductsOptions = {}) 
     void loadCatalogSnapshotFromIdb().then((snap) => {
       if (!active || !snap || snap.products.length === 0) return;
       idbSnapshotRef.current = snap;
-      if (needsIdbHydration && (!networkSyncedRef.current || meta.incompleteImages)) {
+      const shouldRestoreIdb =
+        needsIdbHydration ||
+        (!networkSyncedRef.current && snap.hasLocalChanges);
+      if (shouldRestoreIdb && (!networkSyncedRef.current || meta.incompleteImages)) {
         setProductsState((prev) => {
-          const base = prev.length > 0 && meta.incompleteImages ? prev : snap.products;
+          const base =
+            networkSyncedRef.current && prev.length > 0 && meta.incompleteImages
+              ? prev
+              : snap.products;
           const hydrated = mergeHydratedImages(base, snap);
           return filterActive(hydrated, activeOnly);
         });
@@ -186,13 +212,17 @@ export function usePersistedProducts(options: UsePersistedProductsOptions = {}) 
               : stored;
           if (hydrated.some((p) => isUnresolvedImageRef(p.image)) && !idbSnapshotRef.current) {
             void loadCatalogSnapshotFromIdb().then((snap) => {
-              if (!snap) return;
+              if (!snap || snap.products.length === 0) return;
               idbSnapshotRef.current = snap;
-              setProductsState(filterActive(mergeHydratedImages(hydrated, snap, serverById), activeOnly));
+              setProductsState(
+                filterActive(mergeHydratedImages(hydrated, snap, serverById), activeOnly)
+              );
+              setHasCachedCatalog(true);
             });
+          } else {
+            setProductsState(filterActive(hydrated, activeOnly));
+            setHasCachedCatalog(true);
           }
-          setProductsState(filterActive(hydrated, activeOnly));
-          setHasCachedCatalog(true);
           return hydrated;
         }
         if (idbSnapshotRef.current && idbSnapshotRef.current.products.length > 0) {
@@ -205,6 +235,21 @@ export function usePersistedProducts(options: UsePersistedProductsOptions = {}) 
           setHasCachedCatalog(true);
           return hydratedIdb;
         }
+        // IndexedDB might not have resolved yet while localStorage was cleared due to quota:
+        // NEVER overwrite IndexedDB with factory-default serverProducts before checking IndexedDB!
+        void loadCatalogSnapshotFromIdb().then((snap) => {
+          if (snap && snap.products.length > 0) {
+            idbSnapshotRef.current = snap;
+            const hydratedIdb = mergeHydratedImages(snap.products, snap, serverById);
+            setProductsState(filterActive(hydratedIdb, activeOnly));
+            setHasCachedCatalog(true);
+            return;
+          }
+          saveStoredCatalog(serverProducts, { markLocalChanges: false });
+          setProductsState(filterActive(serverProducts, activeOnly));
+          setHasCachedCatalog(true);
+        });
+        return [];
       }
 
       const safeServerProducts = mergeHydratedImages(serverProducts, idbSnapshotRef.current);

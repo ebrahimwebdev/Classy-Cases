@@ -540,6 +540,7 @@ export interface StoreSettings {
     hiddenBuiltInVideos?: string[];
   };
   updatedAtMs?: number;
+  categoriesUpdatedAtMs?: number;
 }
 
 export interface Subscriber {

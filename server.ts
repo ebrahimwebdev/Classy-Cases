@@ -941,44 +941,42 @@ async function ensureStoreLoaded(): Promise<void> {
         db.sessionSecret = crypto.randomBytes(32).toString('hex');
         saveDatabase();
       }
-      storeLoaded = true;
-      return;
-    }
+    } else {
+      try {
+        const sqlSnapshot = await loadOrSeedStoreFromSql(() => {
+          if (!process.env.SESSION_SECRET?.trim() && !diskSnapshot.sessionSecret) {
+            diskSnapshot.sessionSecret = crypto.randomBytes(32).toString('hex');
+          }
+          return diskSnapshot;
+        });
 
-    try {
-      const sqlSnapshot = await loadOrSeedStoreFromSql(() => {
-        if (!process.env.SESSION_SECRET?.trim() && !diskSnapshot.sessionSecret) {
-          diskSnapshot.sessionSecret = crypto.randomBytes(32).toString('hex');
+        db = {
+          ...sqlSnapshot,
+          settings:
+            sqlSnapshot.settings && typeof sqlSnapshot.settings === 'object'
+              ? sqlSnapshot.settings
+              : diskSnapshot.settings,
+          expenses: Array.isArray(sqlSnapshot.expenses) ? sqlSnapshot.expenses : [],
+          reviews: Array.isArray(sqlSnapshot.reviews) ? sqlSnapshot.reviews : [],
+          adminOwnerUid: sqlSnapshot.adminOwnerUid ?? null,
+        };
+
+        if (!process.env.SESSION_SECRET?.trim() && !db.sessionSecret) {
+          db.sessionSecret = crypto.randomBytes(32).toString('hex');
+          try {
+            await saveStoreConfigToSql({ sessionSecret: db.sessionSecret });
+          } catch (sqlErr) {
+            console.warn('[Store] Failed to persist sessionSecret to SQL:', sqlErr);
+          }
         }
-        return diskSnapshot;
-      });
-
-      db = {
-        ...sqlSnapshot,
-        settings:
-          sqlSnapshot.settings && typeof sqlSnapshot.settings === 'object'
-            ? sqlSnapshot.settings
-            : diskSnapshot.settings,
-        expenses: Array.isArray(sqlSnapshot.expenses) ? sqlSnapshot.expenses : [],
-        reviews: Array.isArray(sqlSnapshot.reviews) ? sqlSnapshot.reviews : [],
-        adminOwnerUid: sqlSnapshot.adminOwnerUid ?? null,
-      };
-
-      if (!process.env.SESSION_SECRET?.trim() && !db.sessionSecret) {
-        db.sessionSecret = crypto.randomBytes(32).toString('hex');
-        try {
-          await saveStoreConfigToSql({ sessionSecret: db.sessionSecret });
-        } catch (sqlErr) {
-          console.warn('[Store] Failed to persist sessionSecret to SQL:', sqlErr);
+      } catch (sqlErr) {
+        console.warn('[Store] Cloud SQL unreachable; falling back to local store:', sqlErr);
+        markSqlUnavailable();
+        db = diskSnapshot;
+        if (!process.env.SESSION_SECRET?.trim() && !db.sessionSecret) {
+          db.sessionSecret = crypto.randomBytes(32).toString('hex');
+          saveDatabase();
         }
-      }
-    } catch (sqlErr) {
-      console.warn('[Store] Cloud SQL unreachable; falling back to local store:', sqlErr);
-      markSqlUnavailable();
-      db = diskSnapshot;
-      if (!process.env.SESSION_SECRET?.trim() && !db.sessionSecret) {
-        db.sessionSecret = crypto.randomBytes(32).toString('hex');
-        saveDatabase();
       }
     }
 
@@ -1965,15 +1963,23 @@ async function hydrateStoreFromFirestoreRest(timeoutMs = 2500): Promise<void> {
     const localCatsDefault = areCategoriesAtFactoryDefault(db.categories);
     const remoteCatsDefault = areCategoriesAtFactoryDefault(parsedCategories);
     const maxCatRemoteTs = categoryDocs.reduce((acc, d) => Math.max(acc, d.updateTimeMs), 0);
-    const localSettingsTs = db.settings.updatedAtMs || 0;
+    const localCatsTs =
+      db.settings.categoriesUpdatedAtMs ||
+      (db.categoriesModified ? db.settings.updatedAtMs || 0 : 0);
 
     if (
       (!db.categoriesModified && localCatsDefault && !remoteCatsDefault) ||
       (settingsHydratedFromFirestore && !remoteCatsDefault) ||
-      (maxCatRemoteTs > localSettingsTs && !remoteCatsDefault && JSON.stringify(parsedCategories) !== JSON.stringify(db.categories))
+      (maxCatRemoteTs > localCatsTs &&
+        !remoteCatsDefault &&
+        JSON.stringify(parsedCategories) !== JSON.stringify(db.categories))
     ) {
       db.categories = parsedCategories;
       db.categoriesModified = true;
+      db.settings.categoriesUpdatedAtMs = Math.max(
+        db.settings.categoriesUpdatedAtMs || 0,
+        maxCatRemoteTs
+      );
       configChanged = true;
       if (isSqlConfigured()) {
         await trySqlWrite('hydrateCategoriesFromFirestore', () =>
@@ -4434,7 +4440,9 @@ async function startServer() {
       shippingClass: typeof body.shippingClass === 'string' ? body.shippingClass.trim() : 'No class',
     };
     try {
-      db.settings.updatedAtMs = Math.max(Date.now(), db.settings.updatedAtMs || 0);
+      const catNow = Date.now();
+      db.settings.updatedAtMs = Math.max(catNow, db.settings.updatedAtMs || 0);
+      db.settings.categoriesUpdatedAtMs = Math.max(catNow, db.settings.categoriesUpdatedAtMs || 0);
       await trySqlWrite('createCategory', async () => {
         await upsertCategoryToSql(category, db.categories.length);
         await saveStoreConfigToSql({ categoriesModified: true, settings: db.settings });
@@ -4479,7 +4487,9 @@ async function startServer() {
     try {
       db.categories = nextList;
       db.categoriesModified = true;
-      db.settings.updatedAtMs = Math.max(Date.now(), db.settings.updatedAtMs || 0);
+      const catNow = Date.now();
+      db.settings.updatedAtMs = Math.max(catNow, db.settings.updatedAtMs || 0);
+      db.settings.categoriesUpdatedAtMs = Math.max(catNow, db.settings.categoriesUpdatedAtMs || 0);
       await trySqlWrite('reorderCategories', async () => {
         await reorderCategoriesInSql(nextList.map((c) => c.id));
         await saveStoreConfigToSql({ categoriesModified: true, settings: db.settings });
@@ -4570,7 +4580,9 @@ async function startServer() {
       if (isUpsertNew) {
         db.categories.push(category);
       }
-      db.settings.updatedAtMs = Math.max(Date.now(), db.settings.updatedAtMs || 0);
+      const catNow = Date.now();
+      db.settings.updatedAtMs = Math.max(catNow, db.settings.updatedAtMs || 0);
+      db.settings.categoriesUpdatedAtMs = Math.max(catNow, db.settings.categoriesUpdatedAtMs || 0);
       await trySqlWrite('updateCategory', async () => {
         await upsertCategoryToSql(category, isUpsertNew ? db.categories.length - 1 : undefined);
         await saveStoreConfigToSql({ categoriesModified: true, settings: db.settings });
@@ -4599,7 +4611,9 @@ async function startServer() {
           reparented.push(child);
         }
       }
-      db.settings.updatedAtMs = Math.max(Date.now(), db.settings.updatedAtMs || 0);
+      const catNow = Date.now();
+      db.settings.updatedAtMs = Math.max(catNow, db.settings.updatedAtMs || 0);
+      db.settings.categoriesUpdatedAtMs = Math.max(catNow, db.settings.categoriesUpdatedAtMs || 0);
       await trySqlWrite('deleteCategory', async () => {
         await deleteCategoryFromSql(deletedId);
         for (const child of reparented) {
@@ -4690,7 +4704,9 @@ async function startServer() {
 
     if (changed) {
       db.categoriesModified = true;
-      db.settings.updatedAtMs = Math.max(Date.now(), db.settings.updatedAtMs || 0);
+      const catNow = Date.now();
+      db.settings.updatedAtMs = Math.max(catNow, db.settings.updatedAtMs || 0);
+      db.settings.categoriesUpdatedAtMs = Math.max(catNow, db.settings.categoriesUpdatedAtMs || 0);
       await trySqlWrite('markCategoriesModified', () =>
         saveStoreConfigToSql({ categoriesModified: true, settings: db.settings })
       );

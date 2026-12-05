@@ -281,18 +281,18 @@ export function buildProtectorSubcategoryCards(
 
   const cards: ProtectorSubcategoryCard[] = [
     {
-      key: 'camera',
-      kind: 'camera',
-      label: cameraCategoryName,
-      categoryName: cameraCategoryName,
-      image: cameraCat?.image?.trim() || cameraProducts[0]?.image || undefined,
-    },
-    {
       key: 'screen',
       kind: 'screen',
       label: screenCategoryName,
       categoryName: screenCategoryName,
       image: screenCat?.image?.trim() || screenProducts[0]?.image || undefined,
+    },
+    {
+      key: 'camera',
+      kind: 'camera',
+      label: cameraCategoryName,
+      categoryName: cameraCategoryName,
+      image: cameraCat?.image?.trim() || cameraProducts[0]?.image || undefined,
     },
   ];
 

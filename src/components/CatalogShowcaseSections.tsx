@@ -310,21 +310,31 @@ export function ProtectorsShowcaseSection({
     cameraProducts,
     allProtectorProducts,
   } = useMemo(() => {
-    const all: PhoneCaseProduct[] = [];
     const screen: PhoneCaseProduct[] = [];
     const camera: PhoneCaseProduct[] = [];
+    const other: PhoneCaseProduct[] = [];
 
     for (const p of products) {
       if (!isProtectorProduct(p, categories, categorySets)) continue;
-      all.push(p);
-      if (isScreenProtectorProduct(p, categories, categorySets)) screen.push(p);
-      if (isCameraProtectorProduct(p, categories, categorySets)) camera.push(p);
+      const isScreen = isScreenProtectorProduct(p, categories, categorySets);
+      const isCamera = isCameraProtectorProduct(p, categories, categorySets);
+      if (isScreen) screen.push(p);
+      if (isCamera) camera.push(p);
+      if (!isScreen && !isCamera) other.push(p);
+    }
+
+    const combined: PhoneCaseProduct[] = [];
+    const seen = new Set<string>();
+    for (const item of [...screen, ...camera, ...other]) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      combined.push(item);
     }
 
     return {
       screenProducts: screen,
       cameraProducts: camera,
-      allProtectorProducts: all,
+      allProtectorProducts: combined,
     };
   }, [products, categories, categorySets]);
 

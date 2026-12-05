@@ -10,6 +10,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { normalizeImageUrlForFirestore } from '../utils/imageCompress';
 import type {
   AdminCustomerRecord,
   CustomerAccountStatus,
@@ -17,6 +18,24 @@ import type {
   CustomerSavedAddress,
   Order,
 } from '../types';
+
+function sanitizeCustomerAvatarUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const normalized = normalizeImageUrlForFirestore(trimmed);
+  if (!normalized) return '';
+  if (normalized.startsWith('https://')) {
+    return normalized.length <= 1000 ? normalized : '';
+  }
+  if (
+    normalized.length <= 250000 &&
+    /^data:image\/(png|jpeg|jpg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/.test(normalized)
+  ) {
+    return normalized;
+  }
+  return '';
+}
 
 function normalizeDeliveryArea(val: unknown): 'inside_dhaka' | 'outside_dhaka' {
   return val === 'outside_dhaka' ? 'outside_dhaka' : 'inside_dhaka';
@@ -79,6 +98,12 @@ function mergeProfiles(base: CustomerProfile, secondary?: Partial<CustomerProfil
         : [];
   const status: CustomerAccountStatus =
     base.status === 'deactivated' || secondary.status === 'deactivated' ? 'deactivated' : 'active';
+  const resolvedPhotoUrl =
+    base.photoUrl !== undefined && base.photoUrl !== ''
+      ? base.photoUrl
+      : secondary.photoUrl !== undefined && secondary.photoUrl !== ''
+        ? secondary.photoUrl
+        : '';
   return {
     uid: base.uid,
     email: base.email || secondary.email || '',
@@ -87,7 +112,7 @@ function mergeProfiles(base: CustomerProfile, secondary?: Partial<CustomerProfil
     district: base.district || secondary.district || '',
     address: base.address || secondary.address || '',
     deliveryArea: base.deliveryArea || normalizeDeliveryArea(secondary.deliveryArea),
-    photoUrl: base.photoUrl || secondary.photoUrl || '',
+    photoUrl: resolvedPhotoUrl,
     status,
     addresses,
     lastLoginAt: base.lastLoginAt || secondary.lastLoginAt,
@@ -115,7 +140,7 @@ async function syncProfileDocToFirestore(user: User, savedProfile: CustomerProfi
       district: savedProfile.district.slice(0, 60),
       address: savedProfile.address.slice(0, 300),
       deliveryArea: savedProfile.deliveryArea,
-      photoUrl: (savedProfile.photoUrl || '').startsWith('https://') ? savedProfile.photoUrl.slice(0, 500) : '',
+      photoUrl: sanitizeCustomerAvatarUrl(savedProfile.photoUrl),
       addresses: sanitizedAddresses,
       lastLoginAt: new Date().toISOString(),
       updatedAt: serverTimestamp(),
@@ -155,6 +180,7 @@ export async function loadCustomerProfile(user: User, idToken: string | null): P
       const snap = await getDoc(doc(db, 'users', user.uid));
     if (snap.exists()) {
       const data = snap.data() as Record<string, unknown>;
+      const fsUpdated = parseFirestoreDate(data.updatedAt);
       firestoreProfile = {
         uid: user.uid,
         email: typeof data.email === 'string' ? data.email : user.email || '',
@@ -167,6 +193,7 @@ export async function loadCustomerProfile(user: User, idToken: string | null): P
         status: data.status === 'deactivated' ? 'deactivated' : 'active',
         deactivatedAt: typeof data.deactivatedAt === 'string' && data.deactivatedAt ? data.deactivatedAt : undefined,
         addresses: sanitizeAddressesForClient(data.addresses),
+        ...(fsUpdated ? { updatedAt: fsUpdated.toISOString() } : {}),
       };
     }
     } catch (err) {
@@ -204,10 +231,23 @@ export async function loadCustomerProfile(user: User, idToken: string | null): P
   }
 
   if (firestoreProfile && backendProfile) {
+    const fsTs = firestoreProfile.updatedAt ? Date.parse(firestoreProfile.updatedAt) : 0;
+    const beTs = backendProfile.updatedAt ? Date.parse(backendProfile.updatedAt) : 0;
+    const beHasUploadedAvatar = (backendProfile.photoUrl || '').startsWith('data:image/');
+    const fsHasUploadedAvatar = (firestoreProfile.photoUrl || '').startsWith('data:image/');
+    const resolvedPhotoUrl =
+      beHasUploadedAvatar && !fsHasUploadedAvatar
+        ? backendProfile.photoUrl
+        : beTs >= fsTs && backendProfile.photoUrl !== undefined
+          ? backendProfile.photoUrl
+          : firestoreProfile.photoUrl !== undefined
+            ? firestoreProfile.photoUrl
+            : backendProfile.photoUrl || fallback.photoUrl;
     return mergeProfiles(
       {
         ...fallback,
         ...firestoreProfile,
+        photoUrl: resolvedPhotoUrl,
         status: backendProfile.status || firestoreProfile.status || 'active',
         deactivatedAt: backendProfile.deactivatedAt || firestoreProfile.deactivatedAt,
         adminNote: backendProfile.adminNote,
@@ -222,10 +262,18 @@ export async function loadCustomerProfile(user: User, idToken: string | null): P
     );
   }
   if (firestoreProfile) {
-    return mergeProfiles({ ...fallback, ...firestoreProfile }, fallback);
+    return {
+      ...fallback,
+      ...firestoreProfile,
+      photoUrl: firestoreProfile.photoUrl !== undefined ? firestoreProfile.photoUrl : fallback.photoUrl,
+    };
   }
   if (backendProfile) {
-    return mergeProfiles(backendProfile, fallback);
+    return {
+      ...fallback,
+      ...backendProfile,
+      photoUrl: backendProfile.photoUrl !== undefined ? backendProfile.photoUrl : fallback.photoUrl,
+    };
   }
   return fallback;
 }
@@ -239,10 +287,18 @@ export async function saveCustomerProfile(
     district: string;
     address: string;
     deliveryArea: 'inside_dhaka' | 'outside_dhaka';
+    photoUrl?: string;
     addresses?: CustomerSavedAddress[];
   }
 ): Promise<CustomerProfile> {
   const now = new Date().toISOString();
+  const hasPhotoUpdate = draft.photoUrl !== undefined;
+  const sanitizedPhoto = hasPhotoUpdate
+    ? sanitizeCustomerAvatarUrl(draft.photoUrl)
+    : user.photoURL || '';
+  if (hasPhotoUpdate && draft.photoUrl && draft.photoUrl.trim() !== '' && !sanitizedPhoto) {
+    throw new Error('Selected image is too large or unsupported. Please choose a smaller PNG/JPG/WebP photo.');
+  }
   let savedProfile: CustomerProfile = {
     uid: user.uid,
     email: user.email || '',
@@ -251,7 +307,7 @@ export async function saveCustomerProfile(
     district: draft.district.trim(),
     address: draft.address.trim(),
     deliveryArea: normalizeDeliveryArea(draft.deliveryArea),
-    photoUrl: user.photoURL || '',
+    photoUrl: sanitizedPhoto,
     status: 'active',
     addresses: draft.addresses ? sanitizeAddressesForClient(draft.addresses) : undefined,
     createdAt: now,
@@ -273,6 +329,7 @@ export async function saveCustomerProfile(
           district: savedProfile.district,
           address: savedProfile.address,
           deliveryArea: savedProfile.deliveryArea,
+          ...(hasPhotoUpdate ? { photoUrl: sanitizedPhoto } : {}),
           ...(draft.addresses !== undefined ? { addresses: savedProfile.addresses } : {}),
         }),
       });

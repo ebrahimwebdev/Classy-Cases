@@ -36,19 +36,11 @@ function resolveInitialCatalog(activeOnly: boolean): {
   const bootstrapProducts = Array.isArray(bootstrap?.products) ? bootstrap.products : [];
   const localModified = hasLocalCatalogChanges();
 
-  if (bootstrapProducts.length > 0) {
-    if (bootstrap?.catalogModified) {
-      return {
-        products: filterActive(bootstrapProducts, activeOnly),
-        hasCached: true,
-      };
-    }
-    if (!localModified && !storedComplete) {
-      return {
-        products: filterActive(bootstrapProducts, activeOnly),
-        hasCached: true,
-      };
-    }
+  if (bootstrapProducts.length > 0 && bootstrap?.catalogModified) {
+    return {
+      products: filterActive(bootstrapProducts, activeOnly),
+      hasCached: true,
+    };
   }
 
   if (storedComplete && stored) {
@@ -58,19 +50,8 @@ function resolveInitialCatalog(activeOnly: boolean): {
     };
   }
 
-  // If browser has local changes (e.g. full images saved in IndexedDB while localStorage hit quota),
-  // hold empty/loading briefly rather than flashing factory defaults before IndexedDB resolves.
-  if (localModified) {
-    return { products: [], hasCached: false };
-  }
-
-  if (bootstrapProducts.length > 0) {
-    return {
-      products: filterActive(bootstrapProducts, activeOnly),
-      hasCached: true,
-    };
-  }
-
+  // Hold skeleton/loading state while local IndexedDB or remote Firestore catalog resolves
+  // rather than flashing factory-default products for 2-3 seconds on new devices.
   return { products: [], hasCached: false };
 }
 

@@ -404,11 +404,39 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
     [persistedProducts]
   );
   const [loading, setLoading] = useState(
-    () => !hasCachedCatalog && !(initialBootstrap?.products && initialBootstrap.products.length > 0)
+    () => !hasCachedCatalog && !initialBootstrap?.catalogModified
   );
   const [storefrontLoaded, setStorefrontLoaded] = useState(() =>
-    Boolean(initialResolvedSettings || (initialBootstrap?.products && initialBootstrap.products.length > 0))
+    Boolean(
+      (initialResolvedSettings && !areSettingsAtFactoryDefault(initialResolvedSettings)) ||
+        initialBootstrap?.catalogModified ||
+        initialBootstrap?.categoriesModified
+    )
   );
+  const [coldSyncPending, setColdSyncPending] = useState<boolean>(() => {
+    const hasAnyLocalCache = Boolean(
+      initialMeta.settings ||
+        initialMeta.categories.length > 0 ||
+        hasCachedCatalog ||
+        hasLocalCatalogChanges() ||
+        hasLocalCategoriesChanges()
+    );
+    if (hasAnyLocalCache) return false;
+    const hasCustomSettings = Boolean(
+      initialBootstrap?.settings && !areSettingsAtFactoryDefault(initialBootstrap.settings)
+    );
+    const hasCustomCats = Boolean(
+      initialBootstrap?.categoriesModified ||
+        (initialBootstrap?.categories &&
+          initialBootstrap.categories.length > 0 &&
+          !areCategoriesAtFactoryDefault(initialBootstrap.categories))
+    );
+    const hasCustomHero = Boolean(
+      initialBootstrap?.heroVideos?.slides && initialBootstrap.heroVideos.slides.length > 0
+    );
+    const hasCustomProds = Boolean(initialBootstrap?.catalogModified);
+    return !hasCustomSettings && !hasCustomCats && !hasCustomHero && !hasCustomProds;
+  });
 
   useEffect(() => {
     if (hasCachedCatalog && loading) {
@@ -590,23 +618,27 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
             : cachedMeta.categories;
       resolvedServerProducts = serverProducts;
 
-      if (resolvedServerSettings) {
+      const needFirestoreProductsPre =
+        !serverRequestOk || !serverCatalogModified || resolvedServerProducts.length === 0;
+      const shouldDeferProductCommit = needFirestoreProductsPre && !hasLocalCatalogChanges();
+
+      if (resolvedServerSettings && (!serverIsDefault || !coldSyncPending)) {
         setSettings(resolvedServerSettings);
         setLogoImgFailed(false);
       }
-      if (resolvedServerCategories.length > 0) {
+      if (resolvedServerCategories.length > 0 && (serverCategoriesModified || !coldSyncPending)) {
         setFailedCatImages({});
         setCategories(resolvedServerCategories);
       }
       saveCachedStorefrontMeta(resolvedServerSettings, resolvedServerCategories);
-      if (resolvedServerProducts.length > 0) {
+      if (resolvedServerProducts.length > 0 && !shouldDeferProductCommit) {
         syncWithServerCatalog(resolvedServerProducts, serverCatalogModified);
+      }
+      if (!shouldDeferProductCommit) {
+        setLoading(false);
       }
     } catch {
       // Keep bootstrap/cached state if network fails
-    } finally {
-      setLoading(false);
-      setStorefrontLoaded(true);
     }
 
     const needFirestoreSettings = !serverRequestOk || !resolvedServerSettings || serverIsDefault;
@@ -616,6 +648,9 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
       !serverRequestOk || !serverCatalogModified || resolvedServerProducts.length === 0;
 
     if (!needFirestoreSettings && !needFirestoreCategories && !needFirestoreProducts) {
+      setLoading(false);
+      setStorefrontLoaded(true);
+      setColdSyncPending(false);
       return;
     }
 
@@ -626,7 +661,7 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
           needFirestoreCategories ? fetchPublicCategoriesFromFirestore() : Promise.resolve([]),
           needFirestoreProducts ? fetchPublicProductsFromFirestore() : Promise.resolve([]),
         ]),
-        6000,
+        4800,
         'Storefront Firestore fetch'
       );
 
@@ -665,12 +700,14 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
         ? firestoreCategories
         : resolvedServerCategories;
 
-      if (shouldUseRemoteSettings && nextSettings) {
+      if (nextSettings) {
         setSettings(nextSettings);
         setLogoImgFailed(false);
       }
-      if (nextCategories.length > 0 && useFirestoreCategories) {
-        setFailedCatImages({});
+      if (nextCategories.length > 0) {
+        if (useFirestoreCategories) {
+          setFailedCatImages({});
+        }
         setCategories(nextCategories);
       }
       if (shouldUseRemoteSettings || useFirestoreCategories) {
@@ -710,11 +747,23 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
 
       if (useFirestoreProducts) {
         syncWithServerCatalog(firestoreProducts, true);
-        setLoading(false);
-        setStorefrontLoaded(true);
+      } else if (resolvedServerProducts.length > 0 && !hasCachedCatalog) {
+        syncWithServerCatalog(resolvedServerProducts, serverCatalogModified);
       }
     } catch {
-      // Non-fatal: server storefront or local cache already rendered
+      if (resolvedServerSettings) {
+        setSettings(resolvedServerSettings);
+      }
+      if (resolvedServerCategories.length > 0) {
+        setCategories(resolvedServerCategories);
+      }
+      if (resolvedServerProducts.length > 0 && !hasCachedCatalog) {
+        syncWithServerCatalog(resolvedServerProducts, serverCatalogModified);
+      }
+    } finally {
+      setLoading(false);
+      setStorefrontLoaded(true);
+      setColdSyncPending(false);
     }
   }
 
@@ -1331,6 +1380,34 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
     !shopOpen &&
     searchQuery.trim() === '';
 
+  const customerAccountAvatar = customerUser
+    ? (customerProfile ? customerProfile.photoUrl : customerUser.photoURL) || ''
+    : '';
+
+  if (coldSyncPending) {
+    return (
+      <div className="min-h-screen flex flex-col bg-[#F2E8D2] text-[#2B1416]" aria-busy="true">
+        <div className="h-14 border-b border-[#E6D9BE] bg-[#FAF4E6] px-4 sm:px-8 flex items-center justify-between">
+          <div className="h-6 w-32 rounded-lg bg-[#E4D5B7] animate-pulse" />
+          <div className="flex items-center gap-3">
+            <div className="h-6 w-6 rounded-lg bg-[#E4D5B7] animate-pulse" />
+            <div className="h-6 w-6 rounded-lg bg-[#E4D5B7] animate-pulse" />
+          </div>
+        </div>
+        <div className="w-full min-h-[250px] sm:min-h-[450px] lg:min-h-[520px] bg-[#1B0204]" />
+        <div className="max-w-[1180px] w-full mx-auto px-3 sm:px-8 py-8 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-5">
+          {Array.from({ length: 5 }).map((_, i) => (
+            <div key={i} className="rounded-xl border border-[#E6D9BE] bg-[#FAF4E6] p-3 space-y-2.5 animate-pulse">
+              <div className="aspect-square rounded-lg bg-[#E9DDC3]" />
+              <div className="h-3.5 w-3/4 rounded bg-[#E9DDC3]" />
+              <div className="h-4 w-1/3 rounded bg-[#E9DDC3]" />
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-[#F2E8D2] text-[#2B1416] overflow-x-clip">
       {/* Toast Notification */}
@@ -1377,7 +1454,15 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
         onOpenOffers={handleOpenOffers}
         onOpenWhatsApp={handleOpenWhatsAppModal}
         whatsappHref={whatsappHref}
-        customerUser={customerUser}
+        customerUser={
+          customerUser
+            ? {
+                displayName: customerProfile?.displayName || customerUser.displayName,
+                email: customerProfile?.email || customerUser.email,
+                photoURL: customerAccountAvatar || null,
+              }
+            : null
+        }
         onOpenAccount={() => handleAccountEntry('profile')}
       />
 
@@ -1936,6 +2021,7 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
         cartCount={cartCount}
         activeTab={accountOpen || myOrdersOpen ? 'account' : shopOpen ? 'shop' : 'home'}
         whatsappHref={whatsappHref}
+        avatarUrl={customerAccountAvatar || null}
         onAction={handleMobileBottomAction}
       />
 
@@ -2234,7 +2320,16 @@ export function Storefront({ onOpenAdmin }: StorefrontProps) {
                     }}
                     className="w-full bg-[#FFFDF8] border border-[#DFCFB0] hover:border-[#650108] rounded-xl py-3 px-4 text-[13px] font-semibold text-[#650108] inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
                   >
-                    <User className="w-4 h-4 stroke-[1.75]" />
+                    {customerAccountAvatar ? (
+                      <img
+                        src={customerAccountAvatar}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className="w-5 h-5 rounded-full object-cover border border-[#650108]/30 shrink-0"
+                      />
+                    ) : (
+                      <User className="w-4 h-4 stroke-[1.75]" />
+                    )}
                     <span>
                       {customerUser
                         ? `My Account (${customerProfile?.displayName || customerUser.displayName || customerUser.email})`

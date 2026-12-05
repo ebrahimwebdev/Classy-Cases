@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  Camera,
   CheckCircle2,
   Heart,
   History,
@@ -20,8 +21,10 @@ import {
   Star,
   Trash2,
   Truck,
+  Upload,
   User as UserIcon,
 } from 'lucide-react';
+import { ensureFirestoreSafeImageUrl } from '../utils/imageCompress';
 import { formatFirebaseAuthError, useFirebaseAuth } from '../context/FirebaseAuthContext';
 import { formatTaka, type PhoneCaseProduct } from '../models/phoneCase';
 import { subscribeCustomerOrdersFromFirestore } from '../services/orderFirestore';
@@ -211,6 +214,10 @@ export function CustomerDashboard({
   const [district, setDistrict] = useState('');
   const [address, setAddress] = useState('');
   const [deliveryArea, setDeliveryArea] = useState<'inside_dhaka' | 'outside_dhaka'>('inside_dhaka');
+  const [photoUrl, setPhotoUrl] = useState('');
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarImgFailed, setAvatarImgFailed] = useState(false);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileMsg, setProfileMsg] = useState('');
   const [profileErr, setProfileErr] = useState('');
@@ -222,8 +229,12 @@ export function CustomerDashboard({
       setDistrict(profile.district || '');
       setAddress(profile.address || '');
       setDeliveryArea(profile.deliveryArea === 'outside_dhaka' ? 'outside_dhaka' : 'inside_dhaka');
+      setPhotoUrl(profile.photoUrl ?? '');
+      setAvatarImgFailed(false);
     } else if (user) {
       setDisplayName(user.displayName || '');
+      setPhotoUrl(user.photoURL || '');
+      setAvatarImgFailed(false);
     }
   }, [profile, user]);
 
@@ -297,6 +308,75 @@ export function CustomerDashboard({
     [orders]
   );
 
+  async function handleAvatarFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !user || isDeactivated) return;
+    if (!file.type.startsWith('image/')) {
+      setProfileErr('Please select a valid image file (JPG, PNG, or WebP).');
+      return;
+    }
+    setProfileErr('');
+    setProfileMsg('');
+    setAvatarBusy(true);
+    try {
+      const rawDataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+        reader.onerror = () => reject(new Error('Could not read the selected image.'));
+        reader.readAsDataURL(file);
+      });
+      const safeAvatar = await ensureFirestoreSafeImageUrl(rawDataUrl, {
+        maxChars: 180000,
+        maxDimension: 320,
+      });
+      if (!safeAvatar) {
+        throw new Error('Could not compress this image cleanly. Please pick another photo.');
+      }
+      setPhotoUrl(safeAvatar);
+      setAvatarImgFailed(false);
+      const updated = await saveCustomerProfile(user, idToken, {
+        displayName: displayName || profile?.displayName || user.displayName || '',
+        phone: phone || profile?.phone || '',
+        district: district || profile?.district || '',
+        address: address || profile?.address || '',
+        deliveryArea,
+        photoUrl: safeAvatar,
+      });
+      onProfileUpdated(updated);
+      setProfileMsg('Profile picture updated successfully.');
+    } catch (err) {
+      setProfileErr(err instanceof Error ? err.message : 'Unable to upload profile picture.');
+    } finally {
+      setAvatarBusy(false);
+    }
+  }
+
+  async function handleRemoveAvatar() {
+    if (!user || isDeactivated) return;
+    setProfileErr('');
+    setProfileMsg('');
+    setAvatarBusy(true);
+    try {
+      setPhotoUrl('');
+      setAvatarImgFailed(false);
+      const updated = await saveCustomerProfile(user, idToken, {
+        displayName: displayName || profile?.displayName || user.displayName || '',
+        phone: phone || profile?.phone || '',
+        district: district || profile?.district || '',
+        address: address || profile?.address || '',
+        deliveryArea,
+        photoUrl: '',
+      });
+      onProfileUpdated(updated);
+      setProfileMsg('Profile picture removed.');
+    } catch (err) {
+      setProfileErr(err instanceof Error ? err.message : 'Unable to remove profile picture.');
+    } finally {
+      setAvatarBusy(false);
+    }
+  }
+
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
     if (!user || isDeactivated) return;
@@ -310,6 +390,7 @@ export function CustomerDashboard({
         district,
         address,
         deliveryArea,
+        photoUrl,
       });
       if (displayName.trim() && displayName.trim() !== (user.displayName || '')) {
         await updateAuthDisplayName(displayName.trim());
@@ -549,11 +630,12 @@ export function CustomerDashboard({
         <aside className="lg:col-span-3 space-y-4">
           <div className="rounded-2xl border border-[#DFCFB0] bg-[#FFFDF8] p-4 space-y-4">
             <div className="flex items-center gap-3">
-              {user.photoURL ? (
+              {photoUrl && !avatarImgFailed ? (
                 <img
-                  src={user.photoURL}
+                  src={photoUrl}
                   alt=""
                   referrerPolicy="no-referrer"
+                  onError={() => setAvatarImgFailed(true)}
                   className="w-12 h-12 rounded-full object-cover border border-[#DFCFB0] shrink-0"
                 />
               ) : (
@@ -645,6 +727,76 @@ export function CustomerDashboard({
               </div>
 
               <form onSubmit={handleSaveProfile} className="space-y-4">
+                <div className="flex flex-wrap items-center gap-4 p-3.5 rounded-2xl border border-[#EDE2C9] bg-[#FAF4E6]/75">
+                  <div className="relative shrink-0">
+                    {photoUrl && !avatarImgFailed ? (
+                      <img
+                        src={photoUrl}
+                        alt={displayName || 'Profile picture'}
+                        referrerPolicy="no-referrer"
+                        onError={() => setAvatarImgFailed(true)}
+                        className="w-16 h-16 rounded-full object-cover border-2 border-[#650108]/25 bg-white"
+                      />
+                    ) : (
+                      <div className="w-16 h-16 rounded-full bg-[#650108] text-[#F2E8D2] text-xl font-bold flex items-center justify-center border-2 border-[#DFCFB0]">
+                        {(displayName || user.email || 'U').slice(0, 1).toUpperCase()}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isDeactivated || avatarBusy}
+                      onClick={() => avatarInputRef.current?.click()}
+                      aria-label="Upload profile photo"
+                      className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-[#650108] text-[#F2E8D2] border-2 border-[#FFFDF8] flex items-center justify-center shadow-xs hover:bg-[#4D0106] transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {avatarBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Camera className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div>
+                      <div className="text-xs font-semibold text-[#2B1416]">Profile Picture</div>
+                      <p className="text-[11px] text-[#6B4C4E]">
+                        Upload a photo to display on your Account button while signed in.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        ref={avatarInputRef}
+                        type="file"
+                        accept="image/*"
+                        disabled={isDeactivated || avatarBusy}
+                        onChange={handleAvatarFileChange}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        disabled={isDeactivated || avatarBusy}
+                        onClick={() => avatarInputRef.current?.click()}
+                        className="px-3 py-1.5 rounded-lg bg-[#650108] text-[#F2E8D2] text-xs font-semibold hover:bg-[#4D0106] transition-colors inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{photoUrl ? 'Change Photo' : 'Upload Photo'}</span>
+                      </button>
+                      {photoUrl && (
+                        <button
+                          type="button"
+                          disabled={isDeactivated || avatarBusy}
+                          onClick={handleRemoveAvatar}
+                          className="px-3 py-1.5 rounded-lg border border-[#DFCFB0] bg-white hover:bg-red-50 text-xs font-semibold text-[#6B4C4E] hover:text-red-700 transition-colors inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Remove</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-semibold text-[#2B1416] mb-1.5">

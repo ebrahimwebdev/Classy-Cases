@@ -180,6 +180,12 @@ export function StorefrontHeader({
       ? headerConfig.mobileShowAccountIcon
       : pcAccount;
 
+  const [headerAvatarFailed, setHeaderAvatarFailed] = useState(false);
+
+  useEffect(() => {
+    setHeaderAvatarFailed(false);
+  }, [customerUser?.photoURL]);
+
   function responsiveIconClass(pcVisible: boolean, mobVisible: boolean): string {
     if (pcVisible && mobVisible) return 'inline-flex';
     if (pcVisible) return 'hidden md:inline-flex';
@@ -406,17 +412,14 @@ export function StorefrontHeader({
                 style={{ color: headerTextColor }}
                 aria-label={customerUser ? 'Open Account Profile' : 'Sign in or Register'}
               >
-                {customerUser?.photoURL ? (
+                {customerUser?.photoURL && !headerAvatarFailed ? (
                   <img
                     src={customerUser.photoURL}
                     alt=""
                     referrerPolicy="no-referrer"
-                    className="w-5 h-5 rounded-full object-cover border border-current/25 shrink-0"
+                    onError={() => setHeaderAvatarFailed(true)}
+                    className="w-6 h-6 rounded-full object-cover border border-current/25 shrink-0"
                   />
-                ) : customerUser ? (
-                  <span className="w-5 h-5 rounded-full bg-[#650108] text-[#F2E8D2] text-[10px] font-bold flex items-center justify-center shrink-0">
-                    {(customerUser.displayName || customerUser.email || 'U').slice(0, 1).toUpperCase()}
-                  </span>
                 ) : (
                   <User className="w-[20px] h-[20px] sm:w-[21px] sm:h-[21px] stroke-[1.8] shrink-0" />
                 )}
@@ -594,6 +597,7 @@ interface MobileBottomBarProps {
   cartCount: number;
   activeTab?: MobileBottomBarItemId;
   whatsappHref?: string;
+  avatarUrl?: string | null;
   onAction: (id: MobileBottomBarItemId) => void;
 }
 
@@ -603,8 +607,15 @@ export function StorefrontMobileBottomBar({
   cartCount,
   activeTab = 'home',
   whatsappHref,
+  avatarUrl,
   onAction,
 }: MobileBottomBarProps) {
+  const [avatarImgError, setAvatarImgError] = useState(false);
+
+  useEffect(() => {
+    setAvatarImgError(false);
+  }, [avatarUrl]);
+
   if (headerConfig.mobileBottomBarStyle === 'off') return null;
 
   const activeItems = headerConfig.mobileBottomBarItems
@@ -630,6 +641,19 @@ export function StorefrontMobileBottomBar({
       case 'search':
         return <Search className={cls} />;
       case 'account':
+        if (avatarUrl && !avatarImgError) {
+          return (
+            <img
+              src={avatarUrl}
+              alt="Account"
+              referrerPolicy="no-referrer"
+              onError={() => setAvatarImgError(true)}
+              className={`${
+                isCenter ? 'w-7 h-7 border-white/60' : 'w-5 h-5 border-[#650108]/40'
+              } rounded-full object-cover border`}
+            />
+          );
+        }
         return <User className={cls} />;
       case 'whatsapp':
         return <MessageCircle className={cls} />;

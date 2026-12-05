@@ -7,11 +7,13 @@ import {
 } from 'lucide-react';
 import { formatTaka, type PhoneCaseProduct } from '../models/phoneCase';
 import {
+  areUntouchedDefaultSlides,
   DEFAULT_HERO_CONFIG,
   DEFAULT_HERO_MOBILE_LAYOUT,
   DEFAULT_HERO_VIDEO_SLIDES,
   fetchPublicHeroConfig,
   fetchPublicHeroSlides,
+  getHeroCandidateTimestamp,
   loadCachedHeroState,
   resolveLatestHeroState,
   saveCachedHeroState,
@@ -56,24 +58,21 @@ export function HeroBanner({
   const initialResolvedHero = useMemo(() => {
     const cached = initialCacheRef.current;
     const boot = initialBootstrapHeroRef.current;
-    if (boot) {
-      const bootSlides = Array.isArray(boot.slides)
-        ? boot.slides.filter((s) => s.active !== false)
-        : [];
-      const resolved = resolveLatestHeroState({
-        serverSlides: bootSlides,
-        serverConfig: boot.config || null,
+    const bootSlides = Array.isArray(boot?.slides)
+      ? boot.slides.filter((s) => s.active !== false)
+      : [];
+    const bootHasCustomOrTimestamped =
+      bootSlides.length > 0 &&
+      (!areUntouchedDefaultSlides(bootSlides) ||
+        getHeroCandidateTimestamp(bootSlides, boot?.config || null) > 0);
+    if (bootHasCustomOrTimestamped || cached?.slides?.length) {
+      return resolveLatestHeroState({
+        serverSlides: bootHasCustomOrTimestamped ? bootSlides : [],
+        serverConfig: boot?.config || null,
         remoteSlides: [],
         remoteConfig: null,
         cached,
       });
-      return resolved;
-    }
-    if (cached?.slides?.length) {
-      return {
-        slides: cached.slides,
-        config: cached.config,
-      };
     }
     return null;
   }, []);
@@ -209,6 +208,10 @@ export function HeroBanner({
           ? serverRes.slides.filter((s) => s.active !== false)
           : [];
         if (earlyServerSlides.length === 0) return;
+        const serverIsReal =
+          !areUntouchedDefaultSlides(earlyServerSlides) ||
+          getHeroCandidateTimestamp(earlyServerSlides, serverRes.config || null) > 0;
+        if (!serverIsReal && !cachedHero?.slides?.length) return;
         const earlyResolved = resolveLatestHeroState({
           serverSlides: earlyServerSlides,
           serverConfig: serverRes.config || null,

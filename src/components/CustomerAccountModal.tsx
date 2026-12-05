@@ -211,9 +211,9 @@ export function CustomerAccountModal({
               {/* Account Header Card */}
               <div className="p-4 rounded-xl bg-[#FFFDF8] border border-[#DFCFB0] flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
-                  {user.photoURL ? (
+                  {(profile ? profile.photoUrl : user.photoURL) ? (
                     <img
-                      src={user.photoURL}
+                      src={profile ? profile.photoUrl : user.photoURL || ''}
                       alt=""
                       referrerPolicy="no-referrer"
                       className="w-11 h-11 rounded-full object-cover border border-[#DFCFB0] shrink-0"

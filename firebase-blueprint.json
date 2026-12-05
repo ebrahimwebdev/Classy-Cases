@@ -328,7 +328,7 @@
         },
         "photoUrl": {
           "type": "string",
-          "maxLength": 500
+          "maxLength": 250000
         },
         "status": {
           "type": "string",

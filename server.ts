@@ -301,7 +301,7 @@ async function ensureCustomerProfileRecord(
       next.displayName = nameFromToken || seedDefaults?.displayName || '';
       changed = true;
     }
-    if (!next.photoUrl && pictureFromToken) {
+    if (!next.photoUrl && pictureFromToken && existing.createdAt === existing.updatedAt) {
       next.photoUrl = pictureFromToken;
       changed = true;
     }
@@ -980,7 +980,7 @@ async function ensureStoreLoaded(): Promise<void> {
       }
     }
 
-    await hydrateStoreFromFirestoreRest(2500).catch((err) => {
+    await hydrateStoreFromFirestoreRest(6500).catch((err) => {
       console.warn('[Store] Initial Firestore hydration skipped:', err);
     });
 
@@ -1601,6 +1601,11 @@ async function hydrateStoreFromFirestoreRest(timeoutMs = 2500): Promise<void> {
     ]);
 
   let configChanged = false;
+  const initialSettingsTs =
+    typeof db.settings.updatedAtMs === 'number' && Number.isFinite(db.settings.updatedAtMs)
+      ? db.settings.updatedAtMs
+      : 0;
+  const initialSettingsAtFactoryDefault = areSettingsAtFactoryDefaultServer(db.settings);
 
   // 1. Hero Videos + Hero Playback Config
   const heroConfigDoc = heroConfigRes.status === 'fulfilled' ? heroConfigRes.value : null;
@@ -1717,7 +1722,6 @@ async function hydrateStoreFromFirestoreRest(timeoutMs = 2500): Promise<void> {
           },
           hiddenBuiltInVideos: db.settings.heroVideos?.hiddenBuiltInVideos || [],
         };
-        db.settings.updatedAtMs = Math.max(db.settings.updatedAtMs || 0, firestoreHeroTs);
         configChanged = true;
       }
     }
@@ -1729,11 +1733,8 @@ async function hydrateStoreFromFirestoreRest(timeoutMs = 2500): Promise<void> {
   if (settingsDoc) {
     const sf = settingsDoc.fields;
     const remoteTs = settingsDoc.updateTimeMs;
-    const localTs =
-      typeof db.settings.updatedAtMs === 'number' && Number.isFinite(db.settings.updatedAtMs)
-        ? db.settings.updatedAtMs
-        : 0;
-    const localDefault = areSettingsAtFactoryDefaultServer(db.settings);
+    const localTs = initialSettingsTs;
+    const localDefault = initialSettingsAtFactoryDefault;
 
     if (remoteTs > localTs || (localDefault && (remoteTs > 0 || (typeof sf.storeName === 'string' && sf.storeName !== 'Classy Cases')))) {
       const storeName =
@@ -2118,7 +2119,7 @@ function maybeRefreshFromFirestoreBackground(): void {
   if (firestoreRefreshInFlight || now - lastFirestoreRefreshAt < 20_000) {
     return;
   }
-  firestoreRefreshInFlight = hydrateStoreFromFirestoreRest(2500)
+  firestoreRefreshInFlight = hydrateStoreFromFirestoreRest(6500)
     .catch(() => {})
     .finally(() => {
       firestoreRefreshInFlight = null;
@@ -2135,13 +2136,13 @@ async function ensureFreshStoreForPublicRead(): Promise<void> {
   if (firestoreRefreshInFlight) {
     await Promise.race([
       firestoreRefreshInFlight,
-      new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+      new Promise<void>((resolve) => setTimeout(resolve, 6500)),
     ]).catch(() => {});
     return;
   }
 
   if (looksDefaultOrCold) {
-    firestoreRefreshInFlight = hydrateStoreFromFirestoreRest(2500)
+    firestoreRefreshInFlight = hydrateStoreFromFirestoreRest(6500)
       .catch(() => {})
       .finally(() => {
         firestoreRefreshInFlight = null;
@@ -3351,6 +3352,32 @@ async function startServer() {
       return;
     }
 
+    let nextPhotoUrl: string | undefined;
+    if (body.photoUrl !== undefined) {
+      if (typeof body.photoUrl !== 'string') {
+        res.status(400).json({ error: 'Invalid profile photo format.' });
+        return;
+      }
+      const trimmedPhoto = body.photoUrl.trim();
+      if (trimmedPhoto === '') {
+        nextPhotoUrl = '';
+      } else if (trimmedPhoto.startsWith('https://')) {
+        if (trimmedPhoto.length > 1000) {
+          res.status(400).json({ error: 'Profile photo URL is too long.' });
+          return;
+        }
+        nextPhotoUrl = trimmedPhoto;
+      } else if (
+        trimmedPhoto.length <= 250000 &&
+        /^data:image\/(png|jpeg|jpg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/.test(trimmedPhoto)
+      ) {
+        nextPhotoUrl = trimmedPhoto;
+      } else {
+        res.status(400).json({ error: 'Profile photo must be a compressed image under 250KB or HTTPS URL.' });
+        return;
+      }
+    }
+
     const profiles = await getMergedCustomerProfilesMap();
     const existing = profiles[uid];
     const now = new Date().toISOString();
@@ -3391,6 +3418,13 @@ async function startServer() {
     }
 
     const defaultAddr = nextAddresses.find((a) => a.isDefault) || nextAddresses[0];
+    const resolvedPhotoUrl =
+      nextPhotoUrl !== undefined
+        ? nextPhotoUrl
+        : existing !== undefined
+          ? existing.photoUrl
+          : pictureFromToken;
+
     const updated = normalizeCustomerProfileRecord({
       uid,
       email: emailFromToken || existing?.email || '',
@@ -3399,7 +3433,7 @@ async function startServer() {
       district: district || defaultAddr?.district || '',
       address: address || defaultAddr?.address || '',
       deliveryArea: address ? deliveryArea : defaultAddr?.deliveryArea || deliveryArea,
-      photoUrl: existing?.photoUrl || pictureFromToken,
+      photoUrl: resolvedPhotoUrl,
       status: existing?.status === 'deactivated' ? 'deactivated' : 'active',
       addresses: nextAddresses,
       lastLoginAt: existing?.lastLoginAt || now,

@@ -83,8 +83,10 @@ service cloud.firestore {
 
     function isSafeAvatarUrl(url) {
       return url is string
-        && url.size() <= 500
-        && (url == '' || url.matches('^https://.*'));
+        && url.size() <= 250000
+        && (url == ''
+          || (url.size() <= 1000 && url.matches('^https://.*'))
+          || url.matches('^data:image/(png|jpeg|jpg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$'));
     }
 
     function isSafeStoreImage(url) {

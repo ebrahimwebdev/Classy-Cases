@@ -234,6 +234,25 @@ export function usePersistedProducts(options: UsePersistedProductsOptions = {}) 
       }
 
       const safeServerProducts = mergeHydratedImages(serverProducts, idbSnapshotRef.current);
+      if (!serverCatalogModified && !idbSnapshotRef.current) {
+        void loadCatalogSnapshotFromIdb().then((snap) => {
+          if (snap && snap.products.length > 0 && snap.hasLocalChanges) {
+            idbSnapshotRef.current = snap;
+            const hydratedIdb = mergeHydratedImages(snap.products, snap, serverById);
+            setProductsState(filterActive(hydratedIdb, activeOnly));
+            setHasCachedCatalog(true);
+            return;
+          }
+          const nextSafe = snap ? mergeHydratedImages(serverProducts, snap) : safeServerProducts;
+          saveStoredCatalog(nextSafe, {
+            markLocalChanges: hasLocalCatalogChanges(),
+          });
+          setProductsState(filterActive(nextSafe, activeOnly));
+          setHasCachedCatalog(true);
+        });
+        return safeServerProducts;
+      }
+
       saveStoredCatalog(safeServerProducts, {
         markLocalChanges: serverCatalogModified || hasLocalCatalogChanges(),
       });

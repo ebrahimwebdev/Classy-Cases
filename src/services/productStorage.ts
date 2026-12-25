@@ -125,6 +125,29 @@ export function hasLocalCatalogChanges(): boolean {
   return loadCatalogMeta().hasLocalChanges;
 }
 
+const FACTORY_PRODUCT_IDS = new Set([
+  'prod-1',
+  'prod-2',
+  'prod-3',
+  'prod-4',
+  'prod-5',
+  'prod-6',
+]);
+
+export function areProductsAtFactoryDefault(
+  products: Product[] | null | undefined
+): boolean {
+  if (!Array.isArray(products) || products.length === 0) return true;
+  if (products.length !== FACTORY_PRODUCT_IDS.size) return false;
+  return products.every(
+    (p) =>
+      FACTORY_PRODUCT_IDS.has(p.id) &&
+      !(typeof p.updatedAtMs === 'number' && p.updatedAtMs > 0) &&
+      (!p.image || p.image.startsWith('/src/assets/images/')) &&
+      (!Array.isArray(p.galleryImages) || p.galleryImages.length === 0)
+  );
+}
+
 function resolveProductImages(product: Product, imageMap: Record<string, string>): Product {
   const resolvedMain = resolveImageFromStorage(product.image || '', imageMap);
   const resolvedGallery = Array.isArray(product.galleryImages)

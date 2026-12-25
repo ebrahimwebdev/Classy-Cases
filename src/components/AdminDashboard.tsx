@@ -132,6 +132,7 @@ import {
   syncProductsToFirestore,
 } from '../services/productFirestore';
 import {
+  areProductsAtFactoryDefault,
   hasLocalCatalogChanges,
   isUnresolvedImageRef,
   loadBestLocalCatalogSnapshot,
@@ -216,6 +217,35 @@ function isVerifiedAdminFirebaseUser(
   if (VERIFIED_ADMIN_EMAILS.has(email)) return true;
   const owner = (storeOwnerEmail || '').trim().toLowerCase();
   return Boolean(owner && email === owner);
+}
+
+function formatCloudSyncError(raw: string): string {
+  const text = (raw || '').trim();
+  if (!text) return 'Cloud sync failed.';
+  if (text.startsWith('{') && text.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(text) as {
+        error?: string;
+        path?: string | null;
+      };
+      const path = typeof parsed.path === 'string' ? parsed.path : '';
+      const area = path.startsWith('storeSettings')
+        ? 'Store settings / logo'
+        : path.startsWith('products')
+          ? 'Products'
+          : path.startsWith('categories')
+            ? 'Categories'
+            : path || 'Cloud data';
+      const errMsg = typeof parsed.error === 'string' ? parsed.error : '';
+      if (/missing or insufficient permissions|permission_denied|permission/i.test(errMsg)) {
+        return `${area}: blocked by Firebase Firestore permissions. Please publish the latest Firestore security rules in Firebase Console and try again.`;
+      }
+      if (errMsg) return `${area}: ${errMsg}`;
+    } catch {
+      // fall through to raw message
+    }
+  }
+  return text;
 }
 
 export function AdminDashboard({
@@ -554,7 +584,10 @@ export function AdminDashboard({
         } else {
           effectiveProducts = syncWithServerCatalog(serverProducts, Boolean(data.catalogModified));
         }
-      } else if (options?.markLocalChanges) {
+      } else if (
+        options?.markLocalChanges &&
+        (Boolean(data.catalogModified) || !areProductsAtFactoryDefault(serverProducts))
+      ) {
         persistProducts(serverProducts, true);
       } else {
         effectiveProducts = syncWithServerCatalog(serverProducts, Boolean(data.catalogModified));
@@ -722,11 +755,38 @@ export function AdminDashboard({
                   }
                 }
               } else if (mergedCategories.length > 0) {
-                await withTimeout(
-                  syncCategoriesToFirestore(mergedCategories),
-                  30000,
-                  'Category Cloud Sync'
+                const localCatsFingerprint = JSON.stringify(
+                  mergedCategories.map((c) => ({
+                    id: c.id,
+                    name: c.name,
+                    slug: c.slug,
+                    parentId: c.parentId,
+                    featured: c.featured,
+                    active: c.active,
+                    imageLen: (c.image || '').length,
+                  }))
                 );
+                const remoteCatsFingerprint = JSON.stringify(
+                  firestoreCategories.map((c) => ({
+                    id: c.id,
+                    name: c.name,
+                    slug: c.slug,
+                    parentId: c.parentId,
+                    featured: c.featured,
+                    active: c.active,
+                    imageLen: (c.image || '').length,
+                  }))
+                );
+                if (
+                  firestoreCategories.length === 0 ||
+                  localCatsFingerprint !== remoteCatsFingerprint
+                ) {
+                  await withTimeout(
+                    syncCategoriesToFirestore(mergedCategories),
+                    30000,
+                    'Category Cloud Sync'
+                  );
+                }
               }
             } catch (err) {
               cloudErrors.push(
@@ -850,18 +910,23 @@ export function AdminDashboard({
                 Boolean(data.catalogModified || hasLocalCatalogChanges()) &&
                 remoteProducts.some((rp) => !localIds.has(rp.id));
 
+              const effectiveProductsAreDefaults =
+                !data.catalogModified && areProductsAtFactoryDefault(effectiveProducts);
               const serverSettingsTs = effectiveSettings?.updatedAtMs || 0;
               const effectiveLocalProdTs = Math.max(maxLocalProdTs, serverSettingsTs);
               const shouldPullFirestoreProducts =
                 remoteProducts.length > 0 &&
                 ((!data.catalogModified && !hasLocalCatalogChanges()) ||
+                  effectiveProductsAreDefaults ||
                   maxRemoteProdTs > effectiveLocalProdTs);
 
               if (shouldPullFirestoreProducts) {
                 // Keep any brand-new local product edited more recently than remote snapshot
-                const extraLocalNewer = effectiveProducts.filter(
-                  (lp) => !remoteById.has(lp.id) && (lp.updatedAtMs || 0) > maxRemoteProdTs
-                );
+                const extraLocalNewer = effectiveProductsAreDefaults
+                  ? []
+                  : effectiveProducts.filter(
+                      (lp) => !remoteById.has(lp.id) && (lp.updatedAtMs || 0) > maxRemoteProdTs
+                    );
                 const mergedCatalog =
                   extraLocalNewer.length > 0
                     ? [...extraLocalNewer, ...remoteProducts]
@@ -896,6 +961,7 @@ export function AdminDashboard({
                 }
               } else if (
                 effectiveProducts.length > 0 &&
+                !effectiveProductsAreDefaults &&
                 (remoteProducts.length === 0 ||
                   hasMissingOrNewerLocalProduct ||
                   hasStaleRemoteProduct ||
@@ -903,7 +969,10 @@ export function AdminDashboard({
               ) {
                 await withTimeout(
                   syncProductsToFirestore(effectiveProducts, {
-                    removeStaleRemote: Boolean(data.catalogModified || hasLocalCatalogChanges()),
+                    removeStaleRemote: Boolean(
+                      data.catalogModified ||
+                        (hasLocalCatalogChanges() && !areProductsAtFactoryDefault(effectiveProducts))
+                    ),
                   }),
                   45000,
                   'Product Cloud Sync'
@@ -916,7 +985,8 @@ export function AdminDashboard({
             }
           } else if (
             effectiveProducts.length > 0 &&
-            (data.catalogModified || hasLocalCatalogChanges())
+            (data.catalogModified || hasLocalCatalogChanges()) &&
+            !(!data.catalogModified && areProductsAtFactoryDefault(effectiveProducts))
           ) {
             try {
               await withTimeout(
@@ -929,7 +999,7 @@ export function AdminDashboard({
                 err instanceof Error && err.message ? err.message : 'Products sync failed'
               );
             }
-          } else {
+          } else if (firestoreProductsRes.status === 'rejected') {
             cloudErrors.push('Could not read products from cloud');
           }
 
@@ -1183,8 +1253,11 @@ export function AdminDashboard({
             }
           }
           if (cloudErrors.length > 0) {
+            const formatted = Array.from(
+              new Set(cloudErrors.map((e) => formatCloudSyncError(e)).filter(Boolean))
+            );
             setCloudSyncWarning(
-              `Some changes could not sync to Firebase Cloud: ${cloudErrors[0]}`
+              `Some changes could not sync to Firebase Cloud — ${formatted.join(' | ')}`
             );
           } else {
             setCloudSyncWarning('');
@@ -1473,12 +1546,12 @@ export function AdminDashboard({
         }
         if (typeof data.token === 'string' && data.token) {
           setAdminToken(data.token);
-          await fetchOverview(data.token, { markLocalChanges: true });
+          await fetchOverview(data.token);
         } else if (adminToken) {
-          await fetchOverview(adminToken, { markLocalChanges: true });
+          await fetchOverview(adminToken);
         }
       } else if (adminToken) {
-        await fetchOverview(adminToken, { markLocalChanges: true });
+        await fetchOverview(adminToken);
       }
     } catch (err: unknown) {
       setCloudSyncWarning(formatFirebaseAuthError(err));
@@ -1612,7 +1685,7 @@ export function AdminDashboard({
         try {
           await withTimeout(cloudFn(), 30000, taskLabel);
         } catch (err) {
-          const msg = err instanceof Error ? err.message : `${taskLabel} failed.`;
+          const msg = err instanceof Error ? formatCloudSyncError(err.message) : `${taskLabel} failed.`;
           console.warn(`[Admin] Background Firestore mirror skipped (${taskLabel}):`, err);
           setCloudSyncWarning(`Saved locally, but Cloud Sync failed (${taskLabel}): ${msg}`);
         }
@@ -2656,7 +2729,7 @@ export function AdminDashboard({
                 cloudSynced: false,
                 reason:
                   err instanceof Error && err.message
-                    ? `Saved on server, but cloud sync failed: ${err.message}`
+                    ? `Saved on server, but cloud sync failed: ${formatCloudSyncError(err.message)}`
                     : 'Saved on server, but cloud sync could not complete.',
               };
             }

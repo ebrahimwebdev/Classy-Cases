@@ -520,14 +520,66 @@ export function CustomerDashboard({
     }
   }
 
-  const navItems: { id: CustomerDashboardTab; label: string; icon: React.ReactNode; badge?: number }[] = [
-    { id: 'profile', label: 'My Profile', icon: <UserIcon className="w-4 h-4" /> },
-    { id: 'orders', label: 'My Orders', icon: <Package className="w-4 h-4" />, badge: orders.length || undefined },
-    { id: 'history', label: 'Order History', icon: <History className="w-4 h-4" /> },
-    { id: 'tracking', label: 'Track My Orders', icon: <Truck className="w-4 h-4" /> },
-    { id: 'wishlist', label: 'My Wishlist', icon: <Heart className="w-4 h-4" />, badge: wishlistProducts.length || undefined },
-    { id: 'addresses', label: 'Saved Addresses', icon: <MapPin className="w-4 h-4" />, badge: savedAddresses.length || undefined },
-    { id: 'settings', label: 'Account Settings', icon: <SettingsIcon className="w-4 h-4" /> },
+  const navItems: {
+    id: CustomerDashboardTab;
+    label: string;
+    shortLabel: string;
+    icon: React.ReactNode;
+    mobileIcon: React.ReactNode;
+    badge?: number;
+  }[] = [
+    {
+      id: 'profile',
+      label: 'My Profile',
+      shortLabel: 'My Profile',
+      icon: <UserIcon className="w-4 h-4" />,
+      mobileIcon: <UserIcon className="w-6 h-6" strokeWidth={1.9} />,
+    },
+    {
+      id: 'orders',
+      label: 'My Orders',
+      shortLabel: 'My Orders',
+      icon: <Package className="w-4 h-4" />,
+      mobileIcon: <Package className="w-6 h-6" strokeWidth={1.9} />,
+      badge: orders.length || undefined,
+    },
+    {
+      id: 'history',
+      label: 'Order History',
+      shortLabel: 'Order History',
+      icon: <History className="w-4 h-4" />,
+      mobileIcon: <History className="w-6 h-6" strokeWidth={1.9} />,
+    },
+    {
+      id: 'tracking',
+      label: 'Track My Orders',
+      shortLabel: 'Track Orders',
+      icon: <Truck className="w-4 h-4" />,
+      mobileIcon: <Truck className="w-6 h-6" strokeWidth={1.9} />,
+    },
+    {
+      id: 'wishlist',
+      label: 'My Wishlist',
+      shortLabel: 'My Wishlist',
+      icon: <Heart className="w-4 h-4" />,
+      mobileIcon: <Heart className="w-6 h-6" strokeWidth={1.9} />,
+      badge: wishlistProducts.length || undefined,
+    },
+    {
+      id: 'addresses',
+      label: 'Saved Addresses',
+      shortLabel: 'Addresses',
+      icon: <MapPin className="w-4 h-4" />,
+      mobileIcon: <MapPin className="w-6 h-6" strokeWidth={1.9} />,
+      badge: savedAddresses.length || undefined,
+    },
+    {
+      id: 'settings',
+      label: 'Account Settings',
+      shortLabel: 'Account Settings',
+      icon: <SettingsIcon className="w-4 h-4" />,
+      mobileIcon: <SettingsIcon className="w-6 h-6" strokeWidth={1.9} />,
+    },
   ];
 
   if (authLoading) {
@@ -580,37 +632,63 @@ export function CustomerDashboard({
   return (
     <section
       aria-label="Customer Dashboard"
-      className="max-w-[1180px] mx-auto px-4 sm:px-8 pt-6 sm:pt-8 pb-16 space-y-6"
+      className="max-w-[1180px] mx-auto px-4 sm:px-8 pt-5 sm:pt-8 pb-24 lg:pb-16 space-y-5 sm:space-y-6"
     >
-      {/* Top Breadcrumb & Back */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+      {/* Tidy Top Header Bar (Mobile & Desktop) */}
+      <header className="space-y-3 sm:space-y-0 sm:flex sm:items-center sm:justify-between sm:gap-4 pb-3.5 sm:pb-4 border-b border-[#EDE2C9]">
+        {/* Mobile row: Back left, Sign Out right */}
+        <div className="flex items-center justify-between gap-3 sm:justify-start">
           <button
             type="button"
             onClick={onBackToShop}
-            className="inline-flex items-center gap-1.5 text-sm font-medium text-[#650108] hover:underline cursor-pointer"
+            className="min-h-[40px] px-3 py-2 rounded-xl border border-[#DFCFB0] bg-[#FFFDF8] hover:bg-[#FAF4E6] text-xs font-semibold text-[#650108] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>Back to Shop</span>
           </button>
-          <span className="text-[#DFCFB0]">|</span>
-          <h1 className="font-brand text-2xl sm:text-3xl font-semibold text-[#650108]">
+
+          <span className="hidden sm:inline-block h-5 w-px bg-[#DFCFB0]" aria-hidden="true" />
+
+          <h1 className="hidden sm:block font-brand text-2xl sm:text-3xl font-semibold text-[#650108] tracking-tight whitespace-nowrap">
             Customer Dashboard
           </h1>
+
+          <button
+            type="button"
+            onClick={async () => {
+              await signOutUser();
+              onBackToShop();
+            }}
+            className="sm:hidden min-h-[40px] px-3 py-2 rounded-xl border border-[#DFCFB0] bg-[#FFFDF8] hover:bg-[#FAF4E6] text-xs font-semibold text-[#6B4C4E] hover:text-[#650108] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Sign Out</span>
+          </button>
         </div>
 
+        {/* Mobile page title centered/clean on its own single line */}
+        <div className="sm:hidden">
+          <h1 className="font-brand text-[26px] font-semibold text-[#650108] leading-tight">
+            My Account
+          </h1>
+          <p className="text-xs text-[#6B4C4E] mt-0.5">
+            Manage your orders, profile, and saved addresses
+          </p>
+        </div>
+
+        {/* Desktop Sign Out */}
         <button
           type="button"
           onClick={async () => {
             await signOutUser();
             onBackToShop();
           }}
-          className="px-3.5 py-2 rounded-xl border border-[#DFCFB0] bg-[#FFFDF8] hover:bg-[#FAF4E6] text-xs font-semibold text-[#6B4C4E] hover:text-[#650108] inline-flex items-center gap-1.5 cursor-pointer"
+          className="hidden sm:inline-flex min-h-[40px] px-4 py-2 rounded-xl border border-[#DFCFB0] bg-[#FFFDF8] hover:bg-[#FAF4E6] text-xs font-semibold text-[#6B4C4E] hover:text-[#650108] items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
         >
           <LogOut className="w-3.5 h-3.5" />
           <span>Sign Out</span>
         </button>
-      </div>
+      </header>
 
       {/* Deactivated Account Notice */}
       {isDeactivated && (
@@ -648,32 +726,80 @@ export function CustomerDashboard({
                   {profile?.displayName || user.displayName || 'Customer'}
                 </div>
                 <div className="text-xs text-[#6B4C4E] truncate">{user.email}</div>
-                <span
-                  className={`inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase border ${
-                    isDeactivated
-                      ? 'bg-red-50 text-red-700 border-red-200'
-                      : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                <div
+                  className={`mt-1 text-[11px] font-semibold ${
+                    isDeactivated ? 'text-red-700' : 'text-emerald-700'
                   }`}
                 >
-                  {isDeactivated ? 'Deactivated' : 'Active Account'}
-                </span>
+                  {isDeactivated ? 'Deactivated account' : 'Active account'}
+                </div>
               </div>
             </div>
 
             {/* Quick Account Stats */}
-            <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#EDE2C9] text-center">
-              <div className="p-2 rounded-xl bg-[#FAF4E6]">
+            <div className="grid grid-cols-2 gap-2.5 pt-3 border-t border-[#EDE2C9] text-center">
+              <div className="p-2.5 rounded-xl bg-[#FAF4E6]">
                 <div className="text-base font-bold text-[#650108] tabular-nums">{orders.length}</div>
                 <div className="text-[11px] text-[#6B4C4E]">Orders</div>
               </div>
-              <div className="p-2 rounded-xl bg-[#FAF4E6]">
+              <div className="p-2.5 rounded-xl bg-[#FAF4E6]">
                 <div className="text-base font-bold text-[#650108] tabular-nums">{formatTaka(totalSpent)}</div>
                 <div className="text-[11px] text-[#6B4C4E]">Total Spent</div>
               </div>
             </div>
 
-            {/* Menu Items */}
-            <nav aria-label="Customer dashboard sections" className="space-y-1">
+            {/* Mobile 2-Column Icon Grid Menu */}
+            <nav
+              aria-label="Customer dashboard sections"
+              className="grid grid-cols-2 gap-2.5 pt-1 lg:hidden"
+            >
+              {navItems.map((item, idx) => {
+                const active = activeTab === item.id;
+                const isLastOddItem =
+                  navItems.length % 2 === 1 && idx === navItems.length - 1;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => switchTab(item.id)}
+                    className={`relative min-h-[92px] px-3 py-3.5 rounded-2xl border flex ${
+                      isLastOddItem ? 'col-span-2 flex-row gap-3 min-h-[60px] py-3' : 'flex-col gap-2'
+                    } items-center justify-center text-center transition-all active:scale-[0.98] cursor-pointer ${
+                      active
+                        ? 'bg-[#650108] border-[#650108] text-[#F2E8D2] shadow-sm'
+                        : 'bg-[#FAF4E6]/80 border-[#EDE2C9] text-[#2B1416] hover:border-[#DFCFB0] hover:bg-[#FAF4E6]'
+                    }`}
+                  >
+                    {item.badge !== undefined && (
+                      <span
+                        className={`absolute top-2.5 right-2.5 min-w-[20px] h-5 px-1.5 rounded-full text-[10px] font-bold tabular-nums inline-flex items-center justify-center ${
+                          active
+                            ? 'bg-[#F2E8D2] text-[#650108]'
+                            : 'bg-[#EADEC2] text-[#650108]'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                    <span
+                      className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                        active
+                          ? 'bg-[#F2E8D2]/15 text-[#F2E8D2]'
+                          : 'bg-[#FFFDF8] text-[#650108] border border-[#EDE2C9]'
+                      }`}
+                    >
+                      {item.mobileIcon}
+                    </span>
+                    <span className="text-[12.5px] font-semibold leading-tight">
+                      {item.shortLabel}
+                    </span>
+                  </button>
+                );
+              })}
+            </nav>
+
+            {/* Desktop Vertical Sidebar Menu */}
+            <nav aria-label="Customer dashboard navigation" className="hidden lg:block space-y-1">
               {navItems.map((item) => {
                 const active = activeTab === item.id;
                 return (
@@ -681,7 +807,7 @@ export function CustomerDashboard({
                     key={item.id}
                     type="button"
                     onClick={() => switchTab(item.id)}
-                    className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs sm:text-[13px] font-semibold transition-colors cursor-pointer ${
+                    className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] font-semibold transition-colors cursor-pointer ${
                       active
                         ? 'bg-[#650108] text-[#F2E8D2]'
                         : 'text-[#2B1416] hover:bg-[#FAF4E6] hover:text-[#650108]'
